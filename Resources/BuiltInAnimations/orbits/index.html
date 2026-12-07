@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbits</title>
+  <style>
+    :root { color-scheme: dark; background: #060910; }
+    body {
+      min-height: 100svh;
+      margin: 0;
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(ellipse at center, #0c1622 0%, #070c15 42%, #060910 78%);
+    }
+    .field {
+      width: clamp(152px, 34vmin, 340px);
+      aspect-ratio: 1;
+      position: relative;
+    }
+    .ring {
+      position: absolute;
+      inset: var(--inset);
+      border: 1px solid var(--track);
+      border-radius: 50%;
+    }
+    .ring::after {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      border-radius: inherit;
+      background: conic-gradient(from 210deg, transparent 0 64%, var(--glow) 97%, transparent);
+      mask: radial-gradient(farthest-side, transparent calc(100% - 1px), black 100%);
+      animation: orbit var(--period) linear infinite var(--direction, normal);
+    }
+    .rotor {
+      position: absolute;
+      inset: 0;
+      animation: orbit var(--period) linear infinite var(--direction, normal);
+    }
+    .bead {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      width: var(--dot);
+      aspect-ratio: 1;
+      transform: translate(-50%, -50%);
+      background: var(--color);
+      border-radius: 50%;
+      box-shadow: 0 0 1.5rem var(--glow), 0 0 0.45rem var(--color);
+    }
+    .outer {
+      --inset: 0;
+      --track: #244948;
+      --glow: #4ecdbb96;
+      --color: #8ff4df;
+      --period: 12s;
+      --dot: clamp(6px, 1.2vmin, 12px);
+    }
+    .inner {
+      --inset: 19%;
+      --track: #273c5a;
+      --glow: #719eff94;
+      --color: #a6c3ff;
+      --period: 7s;
+      --direction: reverse;
+      --dot: clamp(5px, 0.95vmin, 10px);
+    }
+    .inner .rotor { animation-delay: -2.4s; }
+    .inner::after { animation-delay: -2.4s; }
+    .center {
+      position: absolute;
+      inset: 38%;
+      border-radius: 50%;
+      background: radial-gradient(circle, #2b666847, #17304020 48%, transparent 70%);
+      animation: breathe 5s ease-in-out infinite alternate;
+    }
+    @keyframes orbit { to { transform: rotate(1turn); } }
+    @keyframes breathe { to { transform: scale(1.28); opacity: 0.52; } }
+  </style>
+</head>
+<body>
+  <div class="field" role="img" aria-label="Two glowing beads orbiting along concentric rings">
+    <div class="center"></div>
+    <div class="ring outer"><div class="rotor"><div class="bead"></div></div></div>
+    <div class="ring inner"><div class="rotor"><div class="bead"></div></div></div>
+  </div>
+</body>
+</html>

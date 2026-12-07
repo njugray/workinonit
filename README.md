@@ -36,3 +36,35 @@ Step away from your desk while your Mac keeps running. **workin’ on it** (Chin
 - **Phase 1 · Core Experience Baseline**: Complete macOS multi-display, hotkey, display-awake, and local animation package verification.
 - **Phase 2 · First Real AI Tool Integration**: Connect the first real AI tool (e.g., Codex or terminal agent sessions) with reliable session state tracking across working, waiting, and finished states.
 - **Phase 3 · Unified State Protocol & Multi-Package Showcase**: Finalize the read-only state snapshot interface and drive multiple distinct animation packages from the same live state, establishing an open format for custom animations.
+
+## Getting Started (macOS)
+
+Requires **macOS 14.0+** and **Swift 6.0+**.
+
+```bash
+xcrun swift test
+/bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
+/usr/bin/open "$PWD/.build/WorkinOnIt.app"
+```
+
+Once launched, look for the sparkles icon in the menu bar. Choose **Start Screensaver** or press `⌃⌥⌘9` to enter fullscreen animation, and press it again (or your custom exit key from **Settings…**) to return.
+
+See [docs/custom-animations.md](docs/custom-animations.md) for creating custom animation packages and [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
+
+## Project Structure
+
+```text
+.
+├── Package.swift                  # Swift 6 package manifest
+├── Sources/
+│   ├── WorkinOnItCore/            # Package validation and library management
+│   └── WorkinOnItApp/             # macOS menu bar app, hotkeys, overlays, WebKit renderer
+├── Resources/
+│   └── BuiltInAnimations/orbits/  # Built-in default animation package
+├── Tests/
+│   └── WorkinOnItCoreTests/       # Core unit tests
+├── Scripts/
+│   └── build-app.sh               # Builds, bundles, and ad-hoc signs WorkinOnIt.app
+└── docs/
+    └── custom-animations.md       # Custom animation package guide
+```

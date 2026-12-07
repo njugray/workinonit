@@ -1,0 +1,29 @@
+name: macOS CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "fix/**"
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift toolchain
+        run: xcrun swift --version
+
+      - name: Run unit tests
+        run: xcrun swift test
+
+      - name: Build and verify app bundle
+        run: |
+          /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
+          /usr/bin/codesign --verify --strict "$PWD/.build/WorkinOnIt.app"
+          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/manifest.json"
+          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/index.html"

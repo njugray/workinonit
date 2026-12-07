@@ -36,3 +36,35 @@
 - **阶段一 · 核心体验基线**：完善多屏覆盖、快捷键、保亮与本地动画包管理的 macOS 实机体验验收。
 - **阶段二 · 首个 AI 工具状态接入**：打通首个真实 AI 工具（如 Codex / 终端会话等）的状态采集与会话状态机，验证可靠区分工作、等待输入与完成状态。
 - **阶段三 · 统一状态协议与多动画包联动**：沉淀面向动画包的只读状态接口，用同一份真实状态同时驱动多套不同风格的动画包，形成可扩展的动画包制作规范与生态。
+
+## 本地构建与运行（macOS）
+
+需要 **macOS 14.0+** 和 **Swift 6.0+**。
+
+```bash
+xcrun swift test
+/bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
+/usr/bin/open "$PWD/.build/WorkinOnIt.app"
+```
+
+启动后在菜单栏找到闪光图标，点击 **Start Screensaver** 或按 `⌃⌥⌘9` 进入全屏动画，再按一次（或在 **Settings…** 中设置的独立退出键）即可返回。
+
+自定义动画包说明见 [docs/custom-animations.md](docs/custom-animations.md)，贡献与开发规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 目录结构
+
+```text
+.
+├── Package.swift                  # Swift 6 包配置
+├── Sources/
+│   ├── WorkinOnItCore/            # 动画包校验与包库管理核心模块
+│   └── WorkinOnItApp/             # macOS 菜单栏应用、快捷键、多屏覆盖与 WebKit 渲染
+├── Resources/
+│   └── BuiltInAnimations/orbits/  # 内置默认动画包（Orbits）
+├── Tests/
+│   └── WorkinOnItCoreTests/       # 核心单元测试
+├── Scripts/
+│   └── build-app.sh               # 构建、打包与本地签名脚本
+└── docs/
+    └── custom-animations.md       # 自定义动画包制作指南
+```

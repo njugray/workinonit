@@ -1,0 +1,290 @@
+import AppKit
+import Carbon
+import IOKit.pwr_mgt
+import WorkinOnItCore
+
+@main
+@MainActor
+final class WorkinOnItApp: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
+    private var toggleMenuItem: NSMenuItem?
+    private var preferences = SaverPreferences.load()
+    private let animations = AnimationLibrary()
+    private let renderer = AnimationRenderer()
+    private var settingsWindow: SaverSettingsWindow?
+    private var hotKey: (handle: EventHotKeyRef, id: UInt32)?
+    private var hotKeyHandler: EventHandlerRef?
+    private var nextHotKeyID: UInt32 = 0
+    private var hotKeyIsDown = false
+    private var keyMonitor: Any?
+    private var pendingExitKey: UInt16?
+    private var displayAssertion: IOPMAssertionID?
+    private var previousApplication: NSRunningApplication?
+    private var covers: [CoverWindow] = []
+    private var currentAnimation: AnimationPackage?
+    private var isShowing = false
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = WorkinOnItApp()
+        app.setActivationPolicy(.accessory)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "workin’ on it")
+        item.button?.toolTip = "workin’ on it"
+
+        let menu = NSMenu()
+        let toggle = NSMenuItem(title: "Start Screensaver", action: #selector(toggleCover), keyEquivalent: "")
+        toggle.target = self
+        menu.addItem(toggle)
+
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: "")
+        settings.target = self
+        menu.addItem(settings)
+
+        menu.addItem(.separator())
+
+        let quit = NSMenuItem(title: "Quit workin’ on it", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        quit.target = NSApp
+        menu.addItem(quit)
+
+        item.menu = menu
+        statusItem = item
+        toggleMenuItem = toggle
+
+        if installHotKeyHandler() {
+            hotKey = registerStartShortcut(preferences.start)
+        }
+        updateMenu()
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self, self.handleLocalKey(event) else { return event }
+            return nil
+        }
+
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        workspaceNotifications.addObserver(
+            self, selector: #selector(sessionBecameInactive),
+            name: NSWorkspace.sessionDidResignActiveNotification, object: nil
+        )
+        workspaceNotifications.addObserver(
+            self, selector: #selector(sessionBecameInactive),
+            name: NSWorkspace.willSleepNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil
+        )
+    }
+
+    private func installHotKeyHandler() -> Bool {
+        let events = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
+        let result = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            return MainActor.assumeIsolated {
+                var identifier = EventHotKeyID()
+                let status = GetEventParameter(
+                    event, OSType(kEventParamDirectObject), OSType(typeEventHotKeyID), nil,
+                    MemoryLayout<EventHotKeyID>.size, nil, &identifier
+                )
+                let app = Unmanaged<WorkinOnItApp>.fromOpaque(context).takeUnretainedValue()
+                guard status == noErr, identifier.signature == 0x4E4A5356,
+                      app.hotKey?.id == identifier.id
+                else { return OSStatus(eventNotHandledErr) }
+                app.handleGlobalKey(isDown: GetEventKind(event) == UInt32(kEventHotKeyPressed))
+                return noErr
+            }
+        }, events.count, events, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
+        return result == noErr
+    }
+
+    private func registerStartShortcut(_ shortcut: SaverShortcut) -> (handle: EventHotKeyRef, id: UInt32)? {
+        nextHotKeyID &+= 1
+        let identifier = EventHotKeyID(signature: 0x4E4A5356, id: nextHotKeyID)
+        var handle: EventHotKeyRef?
+        let result = RegisterEventHotKey(
+            UInt32(shortcut.keyCode), shortcut.modifiers, identifier, GetApplicationEventTarget(), 0, &handle
+        )
+        guard result == noErr, let handle else { return nil }
+        return (handle, identifier.id)
+    }
+
+    private func handleGlobalKey(isDown: Bool) {
+        if isDown {
+            hotKeyIsDown = true
+            return
+        }
+        guard hotKeyIsDown else { return }
+        hotKeyIsDown = false
+        if settingsWindow?.capture(preferences.start) == true { return }
+        if !isShowing || preferences.exit == preferences.start {
+            toggleCover()
+        }
+    }
+
+    private func handleLocalKey(_ event: NSEvent) -> Bool {
+        if event.type == .keyUp {
+            guard isShowing, event.keyCode == pendingExitKey else { return false }
+            dismiss(restoreFocus: true)
+            return true
+        }
+
+        let shortcut = SaverShortcut(event: event)
+        if !event.isARepeat, settingsWindow?.capture(shortcut) == true { return true }
+        guard isShowing, shortcut == preferences.exit,
+              hotKey == nil || preferences.exit != preferences.start
+        else { return false }
+        pendingExitKey = event.keyCode
+        return true
+    }
+
+    @objc private func showSettings() {
+        if settingsWindow == nil {
+            settingsWindow = SaverSettingsWindow(
+                preferences: preferences, startAvailable: hotKey != nil, animations: animations
+            ) { [weak self] candidate in
+                self?.applyPreferences(candidate)
+            }
+        }
+        settingsWindow?.showWindow(nil)
+        NSApp.activate()
+    }
+
+    private func applyPreferences(_ candidate: SaverPreferences) -> String? {
+        if candidate.start != preferences.start {
+            guard hotKeyHandler != nil, let replacement = registerStartShortcut(candidate.start) else {
+                return "macOS could not register this start shortcut. Please try another combination."
+            }
+            if let hotKey { UnregisterEventHotKey(hotKey.handle) }
+            hotKey = replacement
+            hotKeyIsDown = false
+        } else if hotKey == nil, hotKeyHandler != nil {
+            hotKey = registerStartShortcut(candidate.start)
+        }
+        preferences = candidate
+        preferences.save()
+        updateMenu()
+        return nil
+    }
+
+    private func updateMenu() {
+        let usable = hotKey != nil
+        toggleMenuItem?.title = isShowing
+            ? "Exit Screensaver (\(preferences.exit.title))"
+            : "Start Screensaver (\(preferences.start.title))"
+        statusItem?.button?.toolTip = usable
+            ? "workin’ on it · \(preferences.start.title)"
+            : "workin’ on it · Start shortcut unavailable"
+    }
+
+    @objc private func toggleCover() {
+        if isShowing {
+            dismiss(restoreFocus: true)
+            return
+        }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty, let package = animations.selected, holdDisplayAwake() else {
+            NSSound.beep()
+            return
+        }
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid() {
+            previousApplication = front
+        }
+        isShowing = true
+        currentAnimation = package
+        updateMenu()
+        showCovers(on: screens, package: package)
+        NSCursor.hide()
+        NSApp.activate()
+    }
+
+    private func showCovers(on screens: [NSScreen], package: AnimationPackage) {
+        let oldCovers = covers
+        covers = screens.map { screen in
+            let cover = CoverWindow(
+                contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false
+            )
+            cover.isReleasedWhenClosed = false
+            cover.setFrame(screen.frame, display: false)
+            cover.level = .screenSaver
+            cover.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications]
+            cover.backgroundColor = .black
+            cover.contentView = renderer.makeView(
+                frame: CGRect(origin: .zero, size: screen.frame.size), package: package
+            )
+            cover.orderFrontRegardless()
+            return cover
+        }
+        covers.first?.makeKeyAndOrderFront(nil)
+        oldCovers.forEach { $0.close() }
+    }
+
+    private func holdDisplayAwake() -> Bool {
+        var assertion: IOPMAssertionID = 0
+        let result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "workin’ on it screensaver is active" as CFString,
+            &assertion
+        )
+        guard result == kIOReturnSuccess else { return false }
+        displayAssertion = assertion
+        return true
+    }
+
+    private func dismiss(restoreFocus: Bool) {
+        guard isShowing else { return }
+        isShowing = false
+        currentAnimation = nil
+        pendingExitKey = nil
+        let previous = previousApplication
+        previousApplication = nil
+        covers.forEach { $0.close() }
+        covers.removeAll()
+        NSCursor.unhide()
+        if let displayAssertion {
+            IOPMAssertionRelease(displayAssertion)
+            self.displayAssertion = nil
+        }
+        updateMenu()
+        if restoreFocus, let previous, !previous.isTerminated {
+            NSApp.yieldActivation(to: previous)
+            previous.activate()
+        }
+    }
+
+    @objc private func sessionBecameInactive() {
+        dismiss(restoreFocus: false)
+    }
+
+    @objc private func screensChanged() {
+        guard let currentAnimation else { return }
+        let screens = NSScreen.screens
+        if screens.isEmpty {
+            dismiss(restoreFocus: true)
+        } else {
+            showCovers(on: screens, package: currentAnimation)
+        }
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        dismiss(restoreFocus: false)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        dismiss(restoreFocus: true)
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let hotKey { UnregisterEventHotKey(hotKey.handle) }
+        if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+    }
+}
+
+private final class CoverWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
