@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v0.4.0)"
+        description: "Release version tag (e.g. v0.3.2)"
         required: true
         type: string
+      publish_release:
+        description: "Publish assets to GitHub Releases (leave unchecked for private test artifact only)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -183,6 +188,7 @@ jobs:
           cat "${RELEASE_DIR}/appcast.xml"
 
       - name: Publish GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
