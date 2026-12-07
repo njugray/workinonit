@@ -29,6 +29,8 @@ jobs:
           test -d "$PWD/.build/WorkinOnIt.app/Contents/Frameworks/Sparkle.framework"
           test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/manifest.json"
           test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/index.html"
+          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/constellation/manifest.json"
+          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/constellation/index.html"
 
       - name: Package app archive for testing
         run: |
