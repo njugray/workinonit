@@ -25,6 +25,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var keyMonitor: Any?
     private var pendingExitKey: UInt16?
     private var displayAssertion: IOPMAssertionID?
+    private var appNapActivity: NSObjectProtocol?
     private var previousApplication: NSRunningApplication?
     private var covers: [(window: CoverWindow, surface: any AnimationSurface)] = []
     private var currentAnimation: AnimationPackage?
@@ -281,6 +282,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         }
         isShowing = true
         currentAnimation = package
+        appNapActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "workin’ on it screensaver is active"
+        )
         updateMenu()
         showCovers(on: screens, package: package)
         NSCursor.hide()
@@ -313,6 +318,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                 contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false
             )
             cover.isReleasedWhenClosed = false
+            cover.isOpaque = true
+            cover.hasShadow = false
+            cover.hidesOnDeactivate = false
+            cover.animationBehavior = .none
             cover.setFrame(screen.frame, display: false)
             cover.level = .screenSaver
             cover.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications]
@@ -358,6 +367,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         covers.forEach { $0.window.close() }
         covers.removeAll()
         NSCursor.unhide()
+        if let appNapActivity {
+            ProcessInfo.processInfo.endActivity(appNapActivity)
+            self.appNapActivity = nil
+        }
         if let displayAssertion {
             IOPMAssertionRelease(displayAssertion)
             self.displayAssertion = nil

@@ -169,6 +169,7 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
+        layer?.isOpaque = true
         autoresizingMask = [.width, .height]
         loadTask = Task { [weak self] in
             do {

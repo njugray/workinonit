@@ -138,11 +138,22 @@
 
     const api = window.workinOnIt || null;
     const canvas = document.getElementById("sky");
-    const ctx = canvas.getContext("2d", { alpha: true, desynchronized: true });
+    // Opaque, compositor-synchronized 2D context: prevents front-buffer tearing/bleed-through on macOS WebKit
+    const ctx = canvas.getContext("2d", { alpha: false });
     const hudEl = document.getElementById("hud");
     const hudTitleEl = document.getElementById("hudTitle");
     const hudMetaEl = document.getElementById("hudMeta");
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const wallClockOffsetSec = Date.now() * 0.001 - performance.now() * 0.001;
+
+    const BACKDROP_PALETTES = {
+      idle:      { a: "rgba(38, 128, 168, 0.16)", b: "rgba(74, 62, 168, 0.13)" },
+      no_source: { a: "rgba(38, 128, 168, 0.16)", b: "rgba(74, 62, 168, 0.13)" },
+      working:   { a: "rgba(22, 188, 174, 0.22)", b: "rgba(92, 98, 245, 0.18)" },
+      waiting:   { a: "rgba(245, 176, 56, 0.24)", b: "rgba(196, 108, 42, 0.16)" },
+      completed: { a: "rgba(52, 211, 153, 0.22)", b: "rgba(34, 148, 168, 0.15)" },
+      error:     { a: "rgba(244, 92, 108, 0.22)", b: "rgba(132, 42, 78, 0.16)" }
+    };
 
     // Distinct jewel-tone palettes per AI tool (recognizable from across the room)
     const TOOL_THEME = {
@@ -187,6 +198,43 @@
       return off;
     }
 
+    // Offscreen opaque nebula backdrop (re-rendered only on resize or overallState change)
+    const bgCanvas = document.createElement("canvas");
+    const bgCtx = bgCanvas.getContext("2d", { alpha: false });
+    let bgPaletteKey = "";
+
+    function rebuildBackdrop(overallKey) {
+      const key = BACKDROP_PALETTES[overallKey] ? overallKey : "idle";
+      if (key === bgPaletteKey && bgCanvas.width > 0) return;
+      bgPaletteKey = key;
+
+      // Low-res smooth gradient texture upscaled cleanly by GPU (~1/4 resolution)
+      const bw = Math.max(160, Math.round(viewW * 0.35));
+      const bh = Math.max(90, Math.round(viewH * 0.35));
+      bgCanvas.width = bw;
+      bgCanvas.height = bh;
+
+      const base = bgCtx.createRadialGradient(bw * 0.5, bh * 0.5, 0, bw * 0.5, bh * 0.5, Math.max(bw, bh) * 0.72);
+      base.addColorStop(0.0, "#091322");
+      base.addColorStop(0.52, "#050a14");
+      base.addColorStop(1.0, "#020408");
+      bgCtx.fillStyle = base;
+      bgCtx.fillRect(0, 0, bw, bh);
+
+      const pal = BACKDROP_PALETTES[key];
+      const nebA = bgCtx.createRadialGradient(bw * 0.28, bh * 0.36, 0, bw * 0.28, bh * 0.36, Math.max(bw, bh) * 0.58);
+      nebA.addColorStop(0.0, pal.a);
+      nebA.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+      bgCtx.fillStyle = nebA;
+      bgCtx.fillRect(0, 0, bw, bh);
+
+      const nebB = bgCtx.createRadialGradient(bw * 0.74, bh * 0.66, 0, bw * 0.74, bh * 0.66, Math.max(bw, bh) * 0.54);
+      nebB.addColorStop(0.0, pal.b);
+      nebB.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+      bgCtx.fillStyle = nebB;
+      bgCtx.fillRect(0, 0, bw, bh);
+    }
+
     // Deterministic PRNG so all connected displays share identical starfield coordinates
     function mulberry32(seed) {
       let a = seed >>> 0;
@@ -224,10 +272,10 @@
       viewW = Math.max(1, window.innerWidth);
       viewH = Math.max(1, window.innerHeight);
 
-      // Cap canvas backing resolution to keep GPU fill-rate minimal on 5K/6K Retina displays
+      // Keep crisp Retina rendering while bounding extreme 5K/6K pixel fill rate
       const rawDpr = window.devicePixelRatio || 1;
       const maxEdge = Math.max(viewW, viewH);
-      const maxDpr = maxEdge > 2200 ? 1.0 : 1.5;
+      const maxDpr = maxEdge > 2600 ? 1.5 : 2.0;
       renderScale = Math.min(rawDpr, maxDpr);
 
       canvas.width = Math.max(1, Math.round(viewW * renderScale));
@@ -238,8 +286,6 @@
         displayCount = Math.max(1, api.displays.count || 1);
         displayIndex = api.screen.index || 0;
 
-        // If rendered in a small Developer Preview window (aspect/size differs from physical monitor),
-        // map the physical screen rect cleanly onto the current viewport while preserving virtual ratios.
         const physW = Math.max(1, api.screen.width || viewW);
         const physH = Math.max(1, api.screen.height || viewH);
         const scaleX = viewW / physW;
@@ -258,6 +304,8 @@
         virtualH = viewH;
       }
 
+      bgPaletteKey = "";
+      rebuildBackdrop(document.body.dataset.overall || "idle");
       rebuildStars();
     }
 
@@ -376,6 +424,7 @@
       const summary = status.summary || {};
       const overall = summary.overallState || "idle";
       document.body.dataset.overall = overall;
+      rebuildBackdrop(overall);
 
       // Filter sessions shown as prominent constellation cores (cap at 8 for crisp readability)
       const sessions = Array.isArray(status.sessions) ? status.sessions.slice(0, 8) : [];
@@ -574,7 +623,8 @@
       smoothIntensity += (targetIntensity - smoothIntensity) * 0.08;
 
       ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
-      ctx.clearRect(0, 0, viewW, viewH);
+      ctx.globalAlpha = 1;
+      ctx.drawImage(bgCanvas, 0, 0, viewW, viewH);
 
       // 1. Subtle background constellation threads
       ctx.lineWidth = 0.75;
@@ -784,16 +834,16 @@
       }
     }
 
-    // Adaptive low-power frame loop: 15 FPS when idle, 30 FPS when active, single frame if reduced motion
+    // Smooth 60 FPS frame loop (15ms guard caps 120Hz ProMotion to 60 FPS without vsync beat)
     let lastDrawMs = 0;
-    function tick(nowMs) {
-      const overall = latestStatus.summary ? latestStatus.summary.overallState : "idle";
-      const isActive = overall === "working" || overall === "waiting" || overall === "error";
-      const frameIntervalMs = isActive ? 33.3 : 66.7; // 30 FPS active, 15 FPS idle
+    function nowSeconds(nowMs) {
+      return nowMs * 0.001 + wallClockOffsetSec;
+    }
 
-      if (nowMs - lastDrawMs >= frameIntervalMs) {
+    function tick(nowMs) {
+      if (lastDrawMs === 0 || nowMs - lastDrawMs >= 15.0) {
         lastDrawMs = nowMs;
-        renderFrame(Date.now() * 0.001);
+        renderFrame(nowSeconds(nowMs));
       }
       if (!reducedMotion) {
         window.requestAnimationFrame(tick);
@@ -806,16 +856,16 @@
       if (orderedNodes.length > 0) {
         applyStatus(latestStatus);
       }
-      renderFrame(Date.now() * 0.001);
+      renderFrame(nowSeconds(performance.now()));
     });
 
     if (api) {
       api.subscribe((snapshot) => {
         applyStatus(snapshot);
-        if (reducedMotion) renderFrame(Date.now() * 0.001);
+        if (reducedMotion) renderFrame(nowSeconds(performance.now()));
       });
     } else {
-      renderFrame(Date.now() * 0.001);
+      renderFrame(nowSeconds(performance.now()));
     }
 
     if (!reducedMotion) {
