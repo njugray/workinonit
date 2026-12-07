@@ -36,6 +36,9 @@ jobs:
           VAR_SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
         run: |
           set -euo pipefail
+          source version.env
+          PUBLIC_KEY="${VAR_SPARKLE_PUBLIC_ED_KEY:-${SPARKLE_PUBLIC_ED_KEY:-}}"
+
           TAG="${{ inputs.tag || github.ref_name }}"
           if [[ "$TAG" != v* ]]; then
             echo "::error::Tag must start with 'v' (got: $TAG)"
@@ -43,9 +46,6 @@ jobs:
           fi
           APP_VERSION="${TAG#v}"
           APP_BUILD="$(date -u +%Y%m%d%H%M)"
-
-          source version.env
-          PUBLIC_KEY="${VAR_SPARKLE_PUBLIC_ED_KEY:-${SPARKLE_PUBLIC_ED_KEY:-}}"
 
           missing=()
           [[ -z "${DEVELOPER_ID_CERT_BASE64}" ]] && missing+=("secret:DEVELOPER_ID_CERT_BASE64")
@@ -156,7 +156,15 @@ jobs:
           curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" \
             | tar -xJ -C "$SPARKLE_DIR"
 
-          ED_SIG="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SPARKLE_DIR/bin/sign_update" --ed-key-file - -p "$ARCHIVE_PATH")"
+          SPARKLE_KEY_FILE="$RUNNER_TEMP/sparkle_ed_private.key"
+          printf '%s\n' "$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | tr -d '[:space:]')" > "$SPARKLE_KEY_FILE"
+          chmod 600 "$SPARKLE_KEY_FILE"
+
+          if ! ED_SIG="$("$SPARKLE_DIR/bin/sign_update" --ed-key-file "$SPARKLE_KEY_FILE" -p "$ARCHIVE_PATH" 2>&1)"; then
+            echo "::error::Sparkle sign_update failed: $ED_SIG"
+            exit 1
+          fi
+          rm -f "$SPARKLE_KEY_FILE"
           if [[ -z "$ED_SIG" ]]; then
             echo "::error::Failed to generate Sparkle EdDSA signature."
             exit 1
@@ -209,5 +217,5 @@ jobs:
       - name: Clean up temporary signing credentials
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/WorkinOnIt-notarize.zip"
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/WorkinOnIt-notarize.zip" "$RUNNER_TEMP/sparkle_ed_private.key"
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

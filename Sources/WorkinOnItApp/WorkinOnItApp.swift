@@ -7,11 +7,14 @@ import WorkinOnItCore
 @MainActor
 final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    private var statusSummaryMenuItem: NSMenuItem?
     private var toggleMenuItem: NSMenuItem?
     private var updateMenuItem: NSMenuItem?
     private var preferences = SaverPreferences.load()
     private let animations = AnimationLibrary()
     private let renderer = AnimationRenderer()
+    private var agentMonitor: PassiveAgentMonitor?
+    private var latestAgentSummary: StatusSummary?
     private var updater: AppUpdater?
     private var settingsWindow: SaverSettingsWindow?
     private var hotKey: (handle: EventHotKeyRef, id: UInt32)?
@@ -40,11 +43,27 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             onUpdateStateChange: { [weak self] in self?.updateMenu() }
         )
 
+        let monitor = PassiveAgentMonitor { [weak self] snapshot in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.latestAgentSummary = snapshot.summary
+                self.renderer.publishStatus(snapshot)
+                self.updateMenu()
+            }
+        }
+        agentMonitor = monitor
+        Task { await monitor.start() }
+
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "workin’ on it")
         item.button?.toolTip = "workin’ on it"
 
         let menu = NSMenu()
+        let statusSummary = NSMenuItem(title: "Agents: Listening…", action: nil, keyEquivalent: "")
+        statusSummary.isEnabled = false
+        menu.addItem(statusSummary)
+        menu.addItem(.separator())
+
         let toggle = NSMenuItem(title: "Start Screensaver", action: #selector(toggleCover), keyEquivalent: "")
         toggle.target = self
         menu.addItem(toggle)
@@ -65,6 +84,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
 
         item.menu = menu
         statusItem = item
+        statusSummaryMenuItem = statusSummary
         toggleMenuItem = toggle
         updateMenuItem = checkUpdates
 
@@ -194,6 +214,23 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
 
     private func updateMenu() {
         let usable = hotKey != nil
+        if let summary = latestAgentSummary {
+            switch summary.overallState {
+            case .noSource:
+                statusSummaryMenuItem?.title = "Agents: Passive mode (no logs yet)"
+            case .idle:
+                statusSummaryMenuItem?.title = "Agents: Idle"
+            case .working:
+                statusSummaryMenuItem?.title = "Agents: \(summary.counts.working) working"
+            case .waiting:
+                let extra = summary.counts.working > 0 ? " · \(summary.counts.working) working" : ""
+                statusSummaryMenuItem?.title = "Agents: \(summary.counts.waiting) waiting\(extra)"
+            case .completed:
+                statusSummaryMenuItem?.title = "Agents: \(summary.counts.completed) completed"
+            case .error:
+                statusSummaryMenuItem?.title = "Agents: \(summary.counts.error) needs attention"
+            }
+        }
         toggleMenuItem?.title = isShowing
             ? "Exit Screensaver (\(preferences.exit.title))"
             : "Start Screensaver (\(preferences.start.title))"
@@ -327,6 +364,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         dismiss(restoreFocus: true)
+        if let monitor = agentMonitor {
+            Task { await monitor.stop() }
+        }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let hotKey { UnregisterEventHotKey(hotKey.handle) }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
