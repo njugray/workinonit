@@ -4,10 +4,12 @@ import WorkinOnItCore
 @MainActor
 final class AnimationSettingsView: NSStackView {
     private let library: AnimationLibrary
+    private let onChange: (() -> Void)?
     private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
 
-    init(library: AnimationLibrary) {
+    init(library: AnimationLibrary, onChange: (() -> Void)? = nil) {
         self.library = library
+        self.onChange = onChange
         super.init(frame: .zero)
         orientation = .horizontal
         alignment = .firstBaseline
@@ -49,6 +51,7 @@ final class AnimationSettingsView: NSStackView {
               let package = library.packages.first(where: { $0.id == id })
         else { return }
         library.select(package)
+        onChange?()
     }
 
     @objc private func choosePackage() {
@@ -94,6 +97,7 @@ final class AnimationSettingsView: NSStackView {
             let installed = try library.install(package, replacing: replacing)
             library.select(installed)
             reload()
+            onChange?()
         } catch {
             showInstallError(error)
         }

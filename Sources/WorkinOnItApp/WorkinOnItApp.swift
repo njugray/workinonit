@@ -14,9 +14,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private let animations = AnimationLibrary()
     private let renderer = AnimationRenderer()
     private var agentMonitor: PassiveAgentMonitor?
-    private var latestAgentSummary: StatusSummary?
+    private var latestSnapshot: AgentStatusSnapshot = .empty()
     private var updater: AppUpdater?
     private var settingsWindow: SaverSettingsWindow?
+    private var previewWindow: PreviewWindow?
     private var hotKey: (handle: EventHotKeyRef, id: UInt32)?
     private var hotKeyHandler: EventHandlerRef?
     private var nextHotKeyID: UInt32 = 0
@@ -46,8 +47,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         let monitor = PassiveAgentMonitor { [weak self] snapshot in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.latestAgentSummary = snapshot.summary
+                self.latestSnapshot = snapshot
                 self.renderer.publishStatus(snapshot)
+                self.previewWindow?.updateLiveSnapshot(snapshot)
                 self.updateMenu()
             }
         }
@@ -67,6 +69,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         let toggle = NSMenuItem(title: "Start Screensaver", action: #selector(toggleCover), keyEquivalent: "")
         toggle.target = self
         menu.addItem(toggle)
+
+        let preview = NSMenuItem(title: "Developer Preview…", action: #selector(showPreviewWindow), keyEquivalent: "")
+        preview.target = self
+        menu.addItem(preview)
 
         let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: "")
         settings.target = self
@@ -182,12 +188,28 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                 preferences: preferences,
                 startAvailable: hotKey != nil,
                 animations: animations,
-                updater: updater
+                updater: updater,
+                onAnimationChanged: { [weak self] in
+                    self?.previewWindow?.reloadAnimationIfVisible()
+                }
             ) { [weak self] candidate in
                 self?.applyPreferences(candidate)
             }
         }
         settingsWindow?.showWindow(nil)
+        NSApp.activate()
+    }
+
+    @objc private func showPreviewWindow() {
+        if previewWindow == nil {
+            previewWindow = PreviewWindow(
+                library: animations,
+                initialSnapshot: latestSnapshot,
+                topologyProvider: { Self.currentDisplayTopology(for: NSScreen.screens) }
+            )
+        }
+        previewWindow?.updateLiveSnapshot(latestSnapshot)
+        previewWindow?.showWindow(nil)
         NSApp.activate()
     }
 
@@ -214,22 +236,21 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
 
     private func updateMenu() {
         let usable = hotKey != nil
-        if let summary = latestAgentSummary {
-            switch summary.overallState {
-            case .noSource:
-                statusSummaryMenuItem?.title = "Agents: Passive mode (no logs yet)"
-            case .idle:
-                statusSummaryMenuItem?.title = "Agents: Idle"
-            case .working:
-                statusSummaryMenuItem?.title = "Agents: \(summary.counts.working) working"
-            case .waiting:
-                let extra = summary.counts.working > 0 ? " · \(summary.counts.working) working" : ""
-                statusSummaryMenuItem?.title = "Agents: \(summary.counts.waiting) waiting\(extra)"
-            case .completed:
-                statusSummaryMenuItem?.title = "Agents: \(summary.counts.completed) completed"
-            case .error:
-                statusSummaryMenuItem?.title = "Agents: \(summary.counts.error) needs attention"
-            }
+        let summary = latestSnapshot.summary
+        switch summary.overallState {
+        case .noSource:
+            statusSummaryMenuItem?.title = "Agents: Passive mode (no logs yet)"
+        case .idle:
+            statusSummaryMenuItem?.title = "Agents: Idle"
+        case .working:
+            statusSummaryMenuItem?.title = "Agents: \(summary.counts.working) working"
+        case .waiting:
+            let extra = summary.counts.working > 0 ? " · \(summary.counts.working) working" : ""
+            statusSummaryMenuItem?.title = "Agents: \(summary.counts.waiting) waiting\(extra)"
+        case .completed:
+            statusSummaryMenuItem?.title = "Agents: \(summary.counts.completed) completed"
+        case .error:
+            statusSummaryMenuItem?.title = "Agents: \(summary.counts.error) needs attention"
         }
         toggleMenuItem?.title = isShowing
             ? "Exit Screensaver (\(preferences.exit.title))"
@@ -266,8 +287,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
-    private func showCovers(on screens: [NSScreen], package: AnimationPackage) {
-        let oldCovers = covers
+    private static func currentDisplayTopology(for screens: [NSScreen]) -> DisplayTopology {
         let rawFrames = screens.enumerated().map { index, screen in
             let displayNumber = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
                 .uint32Value
@@ -281,7 +301,12 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                 scale: Double(screen.backingScaleFactor)
             )
         }
-        let topology = DisplayTopology.fromAppKitFrames(rawFrames)
+        return DisplayTopology.fromAppKitFrames(rawFrames)
+    }
+
+    private func showCovers(on screens: [NSScreen], package: AnimationPackage) {
+        let oldCovers = covers
+        let topology = Self.currentDisplayTopology(for: screens)
 
         covers = zip(screens, topology.items).map { screen, geometry in
             let cover = CoverWindow(
@@ -349,6 +374,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func screensChanged() {
+        previewWindow?.handleScreensChanged()
         guard let currentAnimation else { return }
         let screens = NSScreen.screens
         if screens.isEmpty {

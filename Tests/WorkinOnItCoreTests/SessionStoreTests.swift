@@ -114,4 +114,14 @@ final class SessionStoreTests: XCTestCase {
         tracker.sweep(now: t0.addingTimeInterval(30 + 16 * 60))
         XCTAssertTrue(tracker.snapshot(now: t0.addingTimeInterval(30 + 16 * 60)).sessions.isEmpty)
     }
+
+    func testPreviewScenariosEncodeCleanly() throws {
+        let now = Date(timeIntervalSince1970: 1_765_100_000)
+        for (index, scenario) in PreviewScenario.allCases.enumerated() {
+            let snapshot = scenario.makeSnapshot(revision: UInt64(index + 1), now: now)
+            let payload = try EncodedStatusPayload.encode(snapshot)
+            XCTAssertFalse(payload.jsonString.isEmpty)
+            XCTAssertEqual(payload.revision, UInt64(index + 1))
+        }
+    }
 }

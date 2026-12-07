@@ -134,12 +134,13 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         startAvailable: Bool,
         animations: AnimationLibrary,
         updater: AppUpdater?,
+        onAnimationChanged: (() -> Void)? = nil,
         apply: @escaping (SaverPreferences) -> String?
     ) {
         self.preferences = preferences
         self.updater = updater
         self.apply = apply
-        animationSettings = AnimationSettingsView(library: animations)
+        animationSettings = AnimationSettingsView(library: animations, onChange: onAnimationChanged)
 
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 326),
