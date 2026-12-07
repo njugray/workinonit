@@ -1,5 +1,12 @@
 {
   "formatVersion": 1,
   "id": "app.saver.orbits",
-  "name": "Orbits"
+  "name": "Orbits",
+  "apiVersion": 1,
+  "supportsStatus": true,
+  "supportsMultiDisplay": true,
+  "description": "Concentric glowing orbits that smoothly reflect live AI agent activity across displays.",
+  "previewDefaults": {
+    "scenario": "working-multi"
+  }
 }

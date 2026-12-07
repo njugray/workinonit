@@ -24,6 +24,7 @@
       inset: var(--inset);
       border: 1px solid var(--track);
       border-radius: 50%;
+      transition: border-color 600ms ease;
     }
     .ring::after {
       content: "";
@@ -49,6 +50,7 @@
       background: var(--color);
       border-radius: 50%;
       box-shadow: 0 0 1.5rem var(--glow), 0 0 0.45rem var(--color);
+      transition: background-color 600ms ease, box-shadow 600ms ease;
     }
     .outer {
       --inset: 0;
@@ -76,6 +78,38 @@
       background: radial-gradient(circle, #2b666847, #17304020 48%, transparent 70%);
       animation: breathe 5s ease-in-out infinite alternate;
     }
+
+    body[data-state="waiting"] .outer {
+      --track: #5a4522;
+      --glow: #f5b942b8;
+      --color: #ffe08a;
+    }
+    body[data-state="waiting"] .center {
+      background: radial-gradient(circle, #f5b94252, #6b4c1428 48%, transparent 70%);
+    }
+    body[data-state="error"] .inner {
+      --track: #5c2732;
+      --glow: #ff6b7a9e;
+      --color: #ff9da8;
+    }
+    body[data-state="completed"] .outer {
+      --track: #215242;
+      --glow: #34d399a8;
+      --color: #86efac;
+    }
+
+    .hud {
+      position: fixed;
+      bottom: clamp(20px, 5vh, 48px);
+      font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+      letter-spacing: 0.04em;
+      color: rgba(210, 226, 240, 0.65);
+      opacity: 0;
+      transition: opacity 400ms ease;
+      pointer-events: none;
+    }
+    .hud.visible { opacity: 1; }
+
     @keyframes orbit { to { transform: rotate(1turn); } }
     @keyframes breathe { to { transform: scale(1.28); opacity: 0.52; } }
   </style>
@@ -86,5 +120,53 @@
     <div class="ring outer"><div class="rotor"><div class="bead"></div></div></div>
     <div class="ring inner"><div class="rotor"><div class="bead"></div></div></div>
   </div>
+  <div class="hud" id="hud" aria-live="polite"></div>
+  <script>
+  (() => {
+    const api = window.workinOnIt;
+    if (!api) return;
+
+    const hud = document.getElementById("hud");
+    const animated = document.querySelectorAll(".ring, .rotor, .center");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    function setSpeed(rate) {
+      if (reducedMotion) return;
+      for (const el of animated) {
+        for (const anim of el.getAnimations()) {
+          anim.updatePlaybackRate(rate);
+        }
+      }
+    }
+
+    function render(status) {
+      const summary = status.summary;
+      const overall = summary.overallState;
+      document.body.dataset.state = overall;
+
+      if (overall === "waiting") {
+        setSpeed(0.65);
+        hud.textContent = `${summary.counts.waiting} agent waiting for input`;
+      } else if (overall === "working") {
+        setSpeed(Math.min(2.4, 1.3 + summary.intensity * 1.1));
+        hud.textContent = `Workin’ on it · ${summary.counts.working} active`;
+      } else if (overall === "error") {
+        setSpeed(0.5);
+        hud.textContent = `${summary.counts.error} agent needs attention`;
+      } else if (overall === "completed") {
+        setSpeed(0.9);
+        hud.textContent = `${summary.counts.completed} task completed`;
+      } else {
+        setSpeed(1.0);
+        hud.textContent = "";
+      }
+
+      const showHud = api.screen.isPrimary && hud.textContent.length > 0;
+      hud.classList.toggle("visible", showHud);
+    }
+
+    api.subscribe(render);
+  })();
+  </script>
 </body>
 </html>

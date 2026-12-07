@@ -2,9 +2,18 @@ import Foundation
 
 public struct AnimationPackage: Sendable, Equatable {
     private struct Manifest: Decodable {
+        struct PreviewDefaults: Decodable {
+            let scenario: String?
+        }
+
         let formatVersion: Int
         let id: String
         let name: String
+        let apiVersion: Int?
+        let supportsStatus: Bool?
+        let supportsMultiDisplay: Bool?
+        let description: String?
+        let previewDefaults: PreviewDefaults?
     }
 
     public static let entry = "index.html"
@@ -15,6 +24,11 @@ public struct AnimationPackage: Sendable, Equatable {
     public let name: String
     public let directory: URL
     public let isBuiltIn: Bool
+    public let apiVersion: Int
+    public let supportsStatus: Bool
+    public let supportsMultiDisplay: Bool
+    public let packageDescription: String?
+    public let previewScenario: String?
 
     public init(directory: URL, isBuiltIn: Bool = false) throws {
         let properties = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -27,6 +41,9 @@ public struct AnimationPackage: Sendable, Equatable {
               let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL))
         else { throw AnimationPackageError.invalidManifest }
         guard manifest.formatVersion == 1 else { throw AnimationPackageError.unsupportedFormat }
+        if let apiVersion = manifest.apiVersion, apiVersion < 1 {
+            throw AnimationPackageError.invalidManifest
+        }
         guard manifest.id.count <= 100,
               manifest.id.range(of: Self.validID, options: .regularExpression) == manifest.id.startIndex..<manifest.id.endIndex
         else { throw AnimationPackageError.invalidID }
@@ -39,6 +56,13 @@ public struct AnimationPackage: Sendable, Equatable {
         }
         self.id = manifest.id
         self.name = name
+        self.apiVersion = manifest.apiVersion ?? 1
+        self.supportsStatus = manifest.supportsStatus ?? false
+        self.supportsMultiDisplay = manifest.supportsMultiDisplay ?? false
+        let trimmedDescription = manifest.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.packageDescription = trimmedDescription?.isEmpty == true ? nil : trimmedDescription
+        let trimmedScenario = manifest.previewDefaults?.scenario?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.previewScenario = trimmedScenario?.isEmpty == true ? nil : trimmedScenario
     }
 
     public func localFile(_ components: [String]) -> URL? {

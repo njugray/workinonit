@@ -22,7 +22,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var pendingExitKey: UInt16?
     private var displayAssertion: IOPMAssertionID?
     private var previousApplication: NSRunningApplication?
-    private var covers: [CoverWindow] = []
+    private var covers: [(window: CoverWindow, surface: any AnimationSurface)] = []
     private var currentAnimation: AnimationPackage?
     private var isShowing = false
 
@@ -231,7 +231,22 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
 
     private func showCovers(on screens: [NSScreen], package: AnimationPackage) {
         let oldCovers = covers
-        covers = screens.map { screen in
+        let rawFrames = screens.enumerated().map { index, screen in
+            let displayNumber = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+                .uint32Value
+            let displayID = displayNumber.map { "display-\($0)" } ?? "display-idx-\(index)"
+            return RawDisplayFrame(
+                id: displayID,
+                x: Double(screen.frame.origin.x),
+                y: Double(screen.frame.origin.y),
+                width: Double(screen.frame.size.width),
+                height: Double(screen.frame.size.height),
+                scale: Double(screen.backingScaleFactor)
+            )
+        }
+        let topology = DisplayTopology.fromAppKitFrames(rawFrames)
+
+        covers = zip(screens, topology.items).map { screen, geometry in
             let cover = CoverWindow(
                 contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false
             )
@@ -240,14 +255,21 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             cover.level = .screenSaver
             cover.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications]
             cover.backgroundColor = .black
-            cover.contentView = renderer.makeView(
-                frame: CGRect(origin: .zero, size: screen.frame.size), package: package
+            let surface = renderer.makeSurface(
+                frame: CGRect(origin: .zero, size: screen.frame.size),
+                screen: geometry,
+                displays: topology,
+                package: package
             )
+            cover.contentView = surface.view
             cover.orderFrontRegardless()
-            return cover
+            return (cover, surface)
         }
-        covers.first?.makeKeyAndOrderFront(nil)
-        oldCovers.forEach { $0.close() }
+        covers.first?.window.makeKeyAndOrderFront(nil)
+        for old in oldCovers {
+            old.surface.invalidate()
+            old.window.close()
+        }
     }
 
     private func holdDisplayAwake() -> Bool {
@@ -270,7 +292,8 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         pendingExitKey = nil
         let previous = previousApplication
         previousApplication = nil
-        covers.forEach { $0.close() }
+        renderer.stopAll()
+        covers.forEach { $0.window.close() }
         covers.removeAll()
         NSCursor.unhide()
         if let displayAssertion {

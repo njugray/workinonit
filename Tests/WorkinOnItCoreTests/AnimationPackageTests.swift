@@ -37,11 +37,36 @@ final class AnimationPackageTests: XCTestCase {
         XCTAssertEqual(package.id, "my-saver.night-sky")
         XCTAssertEqual(package.name, "Night Sky")
         XCTAssertFalse(package.isBuiltIn)
+        XCTAssertEqual(package.apiVersion, 1)
+        XCTAssertFalse(package.supportsStatus)
+        XCTAssertFalse(package.supportsMultiDisplay)
+        XCTAssertNil(package.previewScenario)
         XCTAssertNotNil(package.localFile(["index.html"]))
         XCTAssertNotNil(package.localFile(["styles", "main.css"]))
         XCTAssertNil(package.localFile(["..", "secret.txt"]))
         XCTAssertNil(package.localFile(["styles/main.css"]))
         XCTAssertNil(package.localFile(["missing.js"]))
+
+        let extendedDir = try makePackageDirectory(
+            folder: "extended",
+            manifest: """
+            {
+              "formatVersion": 1,
+              "id": "my-saver.desk",
+              "name": "Agent Desk",
+              "apiVersion": 1,
+              "supportsStatus": true,
+              "supportsMultiDisplay": true,
+              "description": "Live multi-agent desk.",
+              "previewDefaults": { "scenario": "working-multi" }
+            }
+            """
+        )
+        let extended = try AnimationPackage(directory: extendedDir)
+        XCTAssertTrue(extended.supportsStatus)
+        XCTAssertTrue(extended.supportsMultiDisplay)
+        XCTAssertEqual(extended.packageDescription, "Live multi-agent desk.")
+        XCTAssertEqual(extended.previewScenario, "working-multi")
     }
 
     func testRejectsInvalidManifestsAndIDs() throws {
