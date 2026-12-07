@@ -25,7 +25,8 @@ jobs:
       - name: Build and verify app bundle
         run: |
           /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
-          /usr/bin/codesign --verify --strict "$PWD/.build/WorkinOnIt.app"
+          /usr/bin/codesign --verify --deep --strict "$PWD/.build/WorkinOnIt.app"
+          test -d "$PWD/.build/WorkinOnIt.app/Contents/Frameworks/Sparkle.framework"
           test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/manifest.json"
           test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/index.html"
 

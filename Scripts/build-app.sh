@@ -3,6 +3,31 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 destination="${1:-$HOME/Applications/WorkinOnIt.app}"
+
+# Preserve environment overrides before loading defaults from version.env
+_env_app_version="${APP_VERSION-}"
+_env_app_build="${APP_BUILD-}"
+_env_bundle_id="${BUNDLE_ID-}"
+_env_sparkle_feed_url="${SPARKLE_FEED_URL-}"
+_env_sparkle_public_ed_key="${SPARKLE_PUBLIC_ED_KEY-}"
+
+if [[ -f "$repo_root/version.env" ]]; then
+    source "$repo_root/version.env"
+fi
+
+[[ -n "$_env_app_version" ]] && APP_VERSION="$_env_app_version"
+[[ -n "$_env_app_build" ]] && APP_BUILD="$_env_app_build"
+[[ -n "$_env_bundle_id" ]] && BUNDLE_ID="$_env_bundle_id"
+[[ -n "$_env_sparkle_feed_url" ]] && SPARKLE_FEED_URL="$_env_sparkle_feed_url"
+[[ -n "$_env_sparkle_public_ed_key" ]] && SPARKLE_PUBLIC_ED_KEY="$_env_sparkle_public_ed_key"
+
+APP_VERSION="${APP_VERSION:-0.3.0}"
+APP_BUILD="${APP_BUILD:-3}"
+BUNDLE_ID="${BUNDLE_ID:-io.github.njugray.workinonit}"
+SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://github.com/njugray/workinonit/releases/latest/download/appcast.xml}"
+SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+
 destination_parent="$(dirname -- "$destination")"
 mkdir -p -- "$destination_parent"
 
@@ -10,7 +35,7 @@ build_dir="$(mktemp -d "$destination_parent/.workinonit-build.XXXXXX")"
 trap 'rm -rf -- "$build_dir"' EXIT
 
 bundle="$build_dir/WorkinOnIt.app"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/Frameworks"
 
 xcrun swift build -c release --package-path "$repo_root"
 bin_dir="$(xcrun swift build -c release --show-bin-path --package-path "$repo_root")"
@@ -18,13 +43,32 @@ bin_dir="$(xcrun swift build -c release --show-bin-path --package-path "$repo_ro
 cp "$bin_dir/WorkinOnIt" "$bundle/Contents/MacOS/WorkinOnIt"
 /usr/bin/ditto "$repo_root/Resources/BuiltInAnimations" "$bundle/Contents/Resources/BuiltInAnimations"
 
-cat > "$bundle/Contents/Info.plist" <<'PLIST'
+# Locate and embed Sparkle.framework while preserving symlinks
+sparkle_framework=""
+if [[ -d "$bin_dir/Sparkle.framework" ]]; then
+    sparkle_framework="$bin_dir/Sparkle.framework"
+else
+    sparkle_framework="$(find "$repo_root/.build/artifacts" -type d -name "Sparkle.framework" -path "*macos*" | head -n 1 || true)"
+fi
+if [[ -z "$sparkle_framework" || ! -d "$sparkle_framework" ]]; then
+    print -u2 "Error: Could not locate Sparkle.framework in SwiftPM build artifacts."
+    exit 1
+fi
+/usr/bin/ditto "$sparkle_framework" "$bundle/Contents/Frameworks/Sparkle.framework"
+
+sparkle_key_plist=""
+if [[ -n "$SPARKLE_PUBLIC_ED_KEY" ]]; then
+    sparkle_key_plist="    <key>SUPublicEDKey</key>
+    <string>${SPARKLE_PUBLIC_ED_KEY}</string>"
+fi
+
+cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>local.njugray.animation-screen-saver</string>
+    <string>${BUNDLE_ID}</string>
     <key>CFBundleName</key>
     <string>workin’ on it</string>
     <key>CFBundleDisplayName</key>
@@ -34,31 +78,65 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>${APP_BUILD}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>SUFeedURL</key>
+    <string>${SPARKLE_FEED_URL}</string>
+${sparkle_key_plist}
 </dict>
 </plist>
 PLIST
 
-/usr/bin/codesign --force --sign - "$bundle"
-/usr/bin/codesign --verify --strict "$bundle"
+sign_item() {
+    if [[ "$SIGN_IDENTITY" == "-" ]]; then
+        /usr/bin/codesign --force --sign - "$@"
+    else
+        /usr/bin/codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$@"
+    fi
+}
 
-xcrun swift - "$bundle" "$destination" <<'SWIFT'
+# Sign Sparkle nested components inside-out before signing the outer bundle
+embedded_sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
+sparkle_version_dir="$(cd -- "$embedded_sparkle/Versions/Current" && pwd -P)"
+
+for xpc in \
+    "$sparkle_version_dir/XPCServices/Downloader.xpc" \
+    "$sparkle_version_dir/XPCServices/Installer.xpc" \
+    "$sparkle_version_dir/Updater.app"
+do
+    if [[ -d "$xpc" ]]; then
+        sign_item --preserve-metadata=entitlements "$xpc"
+    fi
+done
+
+if [[ -f "$sparkle_version_dir/Autoupdate" ]]; then
+    sign_item "$sparkle_version_dir/Autoupdate"
+fi
+
+sign_item "$embedded_sparkle"
+sign_item "$bundle"
+
+/usr/bin/codesign --verify --deep --strict "$bundle"
+
+xcrun swift - "$bundle" "$destination" "$BUNDLE_ID" <<'SWIFT'
 import Foundation
 
 let source = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let destination = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+let expectedBundleID = CommandLine.arguments[3]
+let allowedBundleIDs: Set<String> = [expectedBundleID, "local.njugray.animation-screen-saver"]
 let files = FileManager.default
 
 if files.fileExists(atPath: destination.path) {
     let properties = try destination.resourceValues(forKeys: [.isSymbolicLinkKey])
     guard properties.isSymbolicLink != true,
-          Bundle(url: destination)?.bundleIdentifier == "local.njugray.animation-screen-saver"
+          let existingID = Bundle(url: destination)?.bundleIdentifier,
+          allowedBundleIDs.contains(existingID)
     else {
         fputs("Destination already contains a different item; refusing to overwrite.\n", stderr)
         exit(1)
@@ -69,5 +147,5 @@ if files.fileExists(atPath: destination.path) {
 }
 SWIFT
 
-/usr/bin/codesign --verify --strict "$destination"
+/usr/bin/codesign --verify --deep --strict "$destination"
 print -r -- "$destination"

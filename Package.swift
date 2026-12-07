@@ -17,19 +17,26 @@ let package = Package(
             targets: ["WorkinOnItApp"]
         ),
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
+    ],
     targets: [
         .target(
             name: "WorkinOnItCore"
         ),
         .executableTarget(
             name: "WorkinOnItApp",
-            dependencies: ["WorkinOnItCore"],
+            dependencies: [
+                "WorkinOnItCore",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("WebKit"),
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
         ),
         .testTarget(

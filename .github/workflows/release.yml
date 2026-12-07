@@ -1,0 +1,213 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.4.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  SPARKLE_VERSION: "2.10.1"
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version and validate secrets
+        id: meta
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          VAR_SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ "$TAG" != v* ]]; then
+            echo "::error::Tag must start with 'v' (got: $TAG)"
+            exit 1
+          fi
+          APP_VERSION="${TAG#v}"
+          APP_BUILD="$(date -u +%Y%m%d%H%M)"
+
+          source version.env
+          PUBLIC_KEY="${VAR_SPARKLE_PUBLIC_ED_KEY:-${SPARKLE_PUBLIC_ED_KEY:-}}"
+
+          missing=()
+          [[ -z "${DEVELOPER_ID_CERT_BASE64}" ]] && missing+=("secret:DEVELOPER_ID_CERT_BASE64")
+          [[ -z "${DEVELOPER_ID_CERT_PASSWORD}" ]] && missing+=("secret:DEVELOPER_ID_CERT_PASSWORD")
+          [[ -z "${APPLE_API_KEY_BASE64}" ]] && missing+=("secret:APPLE_API_KEY_BASE64")
+          [[ -z "${APPLE_API_KEY_ID}" ]] && missing+=("secret:APPLE_API_KEY_ID")
+          [[ -z "${APPLE_API_ISSUER_ID}" ]] && missing+=("secret:APPLE_API_ISSUER_ID")
+          [[ -z "${SPARKLE_ED_PRIVATE_KEY}" ]] && missing+=("secret:SPARKLE_ED_PRIVATE_KEY")
+          [[ -z "${PUBLIC_KEY}" ]] && missing+=("SPARKLE_PUBLIC_ED_KEY (version.env or repo variable)")
+
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing release configuration: ${missing[*]}"
+            echo "See docs/release-setup.md for setup instructions."
+            exit 1
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$APP_VERSION"
+            echo "build=$APP_BUILD"
+            echo "sparkle_public_ed_key=$PUBLIC_KEY"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: xcrun swift test
+
+      - name: Import Developer ID certificate into temporary keychain
+        id: keychain
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+
+          printf '%s' "$DEVELOPER_ID_CERT_BASE64" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$DEVELOPER_ID_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::No 'Developer ID Application' signing identity found in imported .p12 certificate."
+            exit 1
+          fi
+          echo "Using signing identity: $IDENTITY"
+          echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
+
+      - name: Build and sign WorkinOnIt.app
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          APP_BUILD: ${{ steps.meta.outputs.build }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ steps.meta.outputs.sparkle_public_ed_key }}
+          SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
+        run: |
+          /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$PWD/.build/WorkinOnIt.app"
+
+      - name: Notarize and staple WorkinOnIt.app
+        env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          API_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$API_KEY_PATH"
+          chmod 600 "$API_KEY_PATH"
+
+          NOTARIZE_ZIP="$RUNNER_TEMP/WorkinOnIt-notarize.zip"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$PWD/.build/WorkinOnIt.app" "$NOTARIZE_ZIP"
+
+          xcrun notarytool submit "$NOTARIZE_ZIP" \
+            --key "$API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --wait
+
+          xcrun stapler staple "$PWD/.build/WorkinOnIt.app"
+          xcrun stapler validate "$PWD/.build/WorkinOnIt.app"
+          spctl --assess --type execute --verbose=4 "$PWD/.build/WorkinOnIt.app"
+
+      - name: Package final release archive and generate Sparkle appcast
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          APP_BUILD: ${{ steps.meta.outputs.build }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$PWD/.build/release-assets"
+          mkdir -p "$RELEASE_DIR"
+
+          ARCHIVE_NAME="WorkinOnIt-${APP_VERSION}-macos-arm64.zip"
+          ARCHIVE_PATH="${RELEASE_DIR}/${ARCHIVE_NAME}"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$PWD/.build/WorkinOnIt.app" "$ARCHIVE_PATH"
+          (cd "$RELEASE_DIR" && shasum -a 256 "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256")
+
+          # Download Sparkle CLI tools for EdDSA signing
+          SPARKLE_DIR="$RUNNER_TEMP/sparkle"
+          mkdir -p "$SPARKLE_DIR"
+          curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" \
+            | tar -xJ -C "$SPARKLE_DIR"
+
+          ED_SIG="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SPARKLE_DIR/bin/sign_update" --ed-key-file - -p "$ARCHIVE_PATH")"
+          if [[ -z "$ED_SIG" ]]; then
+            echo "::error::Failed to generate Sparkle EdDSA signature."
+            exit 1
+          fi
+
+          python3 Scripts/generate-appcast.py \
+            --version "$APP_VERSION" \
+            --build "$APP_BUILD" \
+            --archive "$ARCHIVE_PATH" \
+            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ARCHIVE_NAME}" \
+            --ed-signature "$ED_SIG" \
+            --min-system-version "14.0" \
+            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+            --output "${RELEASE_DIR}/appcast.xml"
+
+          cat "${RELEASE_DIR}/appcast.xml"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$PWD/.build/release-assets"
+          ARCHIVE_NAME="WorkinOnIt-${APP_VERSION}-macos-arm64.zip"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
+              "${RELEASE_DIR}/appcast.xml" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
+              "${RELEASE_DIR}/appcast.xml" \
+              --title "workin’ on it v${APP_VERSION}" \
+              --generate-notes
+          fi
+
+      - name: Upload release artifacts to workflow run
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ steps.meta.outputs.tag }}
+          path: .build/release-assets/*
+          retention-days: 30
+
+      - name: Clean up temporary signing credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/WorkinOnIt-notarize.zip"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

@@ -8,9 +8,11 @@ import WorkinOnItCore
 final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var toggleMenuItem: NSMenuItem?
+    private var updateMenuItem: NSMenuItem?
     private var preferences = SaverPreferences.load()
     private let animations = AnimationLibrary()
     private let renderer = AnimationRenderer()
+    private var updater: AppUpdater?
     private var settingsWindow: SaverSettingsWindow?
     private var hotKey: (handle: EventHotKeyRef, id: UInt32)?
     private var hotKeyHandler: EventHandlerRef?
@@ -33,6 +35,11 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        updater = AppUpdater(
+            isScreensaverActive: { [weak self] in self?.isShowing ?? false },
+            onUpdateStateChange: { [weak self] in self?.updateMenu() }
+        )
+
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "workin’ on it")
         item.button?.toolTip = "workin’ on it"
@@ -46,6 +53,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         settings.target = self
         menu.addItem(settings)
 
+        let checkUpdates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        checkUpdates.target = self
+        menu.addItem(checkUpdates)
+
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: "Quit workin’ on it", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
@@ -55,6 +66,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         toggleMenuItem = toggle
+        updateMenuItem = checkUpdates
 
         if installHotKeyHandler() {
             hotKey = registerStartShortcut(preferences.start)
@@ -147,13 +159,20 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     @objc private func showSettings() {
         if settingsWindow == nil {
             settingsWindow = SaverSettingsWindow(
-                preferences: preferences, startAvailable: hotKey != nil, animations: animations
+                preferences: preferences,
+                startAvailable: hotKey != nil,
+                animations: animations,
+                updater: updater
             ) { [weak self] candidate in
                 self?.applyPreferences(candidate)
             }
         }
         settingsWindow?.showWindow(nil)
         NSApp.activate()
+    }
+
+    @objc private func checkForUpdates() {
+        updater?.checkForUpdates()
     }
 
     private func applyPreferences(_ candidate: SaverPreferences) -> String? {
@@ -178,6 +197,12 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         toggleMenuItem?.title = isShowing
             ? "Exit Screensaver (\(preferences.exit.title))"
             : "Start Screensaver (\(preferences.start.title))"
+        if let version = updater?.availableVersion {
+            updateMenuItem?.title = "Update Available (v\(version))…"
+        } else {
+            updateMenuItem?.title = "Check for Updates…"
+        }
+        updateMenuItem?.isEnabled = updater?.isConfigured ?? false
         statusItem?.button?.toolTip = usable
             ? "workin’ on it · \(preferences.start.title)"
             : "workin’ on it · Start shortcut unavailable"

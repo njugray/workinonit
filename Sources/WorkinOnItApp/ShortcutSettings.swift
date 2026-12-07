@@ -84,6 +84,7 @@ struct SaverShortcut: Codable, Equatable, Sendable {
 struct SaverPreferences: Codable, Equatable, Sendable {
     private static let storageKey = "shortcutPreferences"
     private static let legacyStorageKey = "快捷键设置"
+    private static let legacyBundleIdentifier = "local.njugray.animation-screen-saver"
 
     var start: SaverShortcut = .standard
     var customExit: SaverShortcut?
@@ -91,7 +92,11 @@ struct SaverPreferences: Codable, Equatable, Sendable {
     var exit: SaverShortcut { customExit ?? start }
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        let data = defaults.data(forKey: storageKey) ?? defaults.data(forKey: legacyStorageKey)
+        let data = defaults.data(forKey: storageKey)
+            ?? defaults.data(forKey: legacyStorageKey)
+            ?? (defaults === UserDefaults.standard
+                ? UserDefaults(suiteName: legacyBundleIdentifier)?.data(forKey: legacyStorageKey)
+                : nil)
         guard let data,
               let value = try? PropertyListDecoder().decode(Self.self, from: data),
               value.start.canStartGlobally
@@ -111,6 +116,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
 
     private var preferences: SaverPreferences
     private let apply: (SaverPreferences) -> String?
+    private let updater: AppUpdater?
     private var recording: Field?
 
     private let startValue = NSTextField(labelWithString: "")
@@ -118,19 +124,25 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
     private let startRecord = NSButton(title: "Record…", target: nil, action: nil)
     private let exitRecord = NSButton(title: "Record…", target: nil, action: nil)
     private let linkExit = NSButton(checkboxWithTitle: "Use start shortcut to exit", target: nil, action: nil)
+    private let autoUpdates = NSButton(checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
+    private let checkNow = NSButton(title: "Check Now", target: nil, action: nil)
     private let message = NSTextField(wrappingLabelWithString: "")
     private let animationSettings: AnimationSettingsView
 
     init(
-        preferences: SaverPreferences, startAvailable: Bool, animations: AnimationLibrary,
+        preferences: SaverPreferences,
+        startAvailable: Bool,
+        animations: AnimationLibrary,
+        updater: AppUpdater?,
         apply: @escaping (SaverPreferences) -> String?
     ) {
         self.preferences = preferences
+        self.updater = updater
         self.apply = apply
         animationSettings = AnimationSettingsView(library: animations)
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 282),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 326),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -155,6 +167,10 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         exitRecord.setAccessibilityLabel("Record exit shortcut")
         linkExit.target = self
         linkExit.action = #selector(setLinkedExit)
+        autoUpdates.target = self
+        autoUpdates.action = #selector(toggleAutoUpdates)
+        checkNow.target = self
+        checkNow.action = #selector(checkForUpdatesNow)
         let reset = NSButton(title: "Reset to Defaults", target: self, action: #selector(resetPreferences))
 
         let grid = NSGridView(views: [
@@ -166,13 +182,22 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         grid.column(at: 1).width = 162
         grid.column(at: 2).width = 104
 
+        let updateRow = NSStackView(views: [autoUpdates, checkNow])
+        updateRow.orientation = .horizontal
+        updateRow.alignment = .centerY
+        updateRow.spacing = 12
+
         let content = NSView()
-        let divider = NSBox()
-        divider.boxType = .separator
-        let stack = NSStackView(views: [animationSettings, divider, grid, linkExit, message, reset])
+        let topDivider = NSBox()
+        topDivider.boxType = .separator
+        let bottomDivider = NSBox()
+        bottomDivider.boxType = .separator
+        let stack = NSStackView(views: [
+            animationSettings, topDivider, grid, linkExit, message, reset, bottomDivider, updateRow,
+        ])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 13
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         message.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         content.addSubview(stack)
@@ -181,13 +206,15 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18),
-            divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            topDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            bottomDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
         return content
     }
 
     override func showWindow(_ sender: Any?) {
         animationSettings.reload()
+        refresh()
         super.showWindow(sender)
     }
 
@@ -224,6 +251,14 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         submit(candidate)
     }
 
+    @objc private func toggleAutoUpdates() {
+        updater?.automaticallyChecksForUpdates = autoUpdates.state == .on
+    }
+
+    @objc private func checkForUpdatesNow() {
+        updater?.checkForUpdates()
+    }
+
     @objc private func resetPreferences() {
         recording = nil
         submit(SaverPreferences())
@@ -245,6 +280,15 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         startRecord.title = recording == .start ? "Cancel" : "Record…"
         exitRecord.title = recording == .exit ? "Cancel" : "Record…"
         linkExit.state = preferences.customExit == nil ? .on : .off
+
+        let updatesEnabled = updater?.isConfigured ?? false
+        autoUpdates.isEnabled = updatesEnabled
+        autoUpdates.state = (updater?.automaticallyChecksForUpdates ?? false) ? .on : .off
+        checkNow.isEnabled = updatesEnabled
+        let updateTip = updatesEnabled ? nil : "Auto-updates are enabled in signed release builds."
+        autoUpdates.toolTip = updateTip
+        checkNow.toolTip = updateTip
+
         message.textColor = error == nil ? .secondaryLabelColor : .systemRed
         if let error {
             message.stringValue = error
