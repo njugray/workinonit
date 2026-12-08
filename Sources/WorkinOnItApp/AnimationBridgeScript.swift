@@ -18,6 +18,7 @@ enum AnimationBridgeScript {
         hostVersion: String,
         screen: DisplayGeometry,
         displays: DisplayTopology,
+        preferences: ThemePreferences = .default,
         initialPayload: EncodedStatusPayload,
         bridgeToken: String
     ) -> String {
@@ -26,6 +27,8 @@ enum AnimationBridgeScript {
         let screenJSON = (try? encoder.encode(screen))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let displaysJSON = (try? encoder.encode(displays))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let preferencesJSON = (try? encoder.encode(preferences))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
 
         return """
@@ -53,6 +56,7 @@ enum AnimationBridgeScript {
 
           const screenInfo = parseFrozen(\(jsStringLiteral(screenJSON)));
           const displaysInfo = parseFrozen(\(jsStringLiteral(displaysJSON)));
+          const preferencesInfo = parseFrozen(\(jsStringLiteral(preferencesJSON)));
           let currentStatus = parseFrozen(\(jsStringLiteral(initialPayload.jsonString)));
           let lastRevision = typeof currentStatus.revision === "number" ? currentStatus.revision : -1;
           const listeners = new Set();
@@ -93,6 +97,7 @@ enum AnimationBridgeScript {
             isDevPreview: false,
             screen: screenInfo,
             displays: displaysInfo,
+            preferences: preferencesInfo,
             getStatus() {
               return currentStatus;
             },

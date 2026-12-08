@@ -88,7 +88,14 @@ public struct AnimationPackage: Sendable, Equatable {
 }
 
 public struct AnimationLibrary {
-    public static let defaultAnimationID = "app.saver.orbits"
+    public static let defaultAnimationID = "app.saver.helios"
+    private static let fallbackBuiltInIDs = [
+        "app.saver.helios",
+        "app.saver.topographic-pulse",
+        "app.saver.chrono-atelier",
+        "app.saver.ink-tide",
+        "app.saver.orbits",
+    ]
     private static let selectedKey = "selectedAnimationID"
     private static let legacySelectedKey = "选中的锁屏动画"
     private static let legacyBundleIdentifier = "local.njugray.animation-screen-saver"
@@ -136,9 +143,15 @@ public struct AnimationLibrary {
             ?? (defaults === UserDefaults.standard
                 ? UserDefaults(suiteName: Self.legacyBundleIdentifier)?.string(forKey: Self.legacySelectedKey)
                 : nil)
-        return available.first(where: { $0.id == savedID })
-            ?? available.first(where: { $0.isBuiltIn && $0.id == Self.defaultAnimationID })
-            ?? available.first
+        if let savedID, let matched = available.first(where: { $0.id == savedID }) {
+            return matched
+        }
+        for preferredID in Self.fallbackBuiltInIDs {
+            if let fallback = available.first(where: { $0.isBuiltIn && $0.id == preferredID }) {
+                return fallback
+            }
+        }
+        return available.first
     }
 
     public func select(_ package: AnimationPackage) {

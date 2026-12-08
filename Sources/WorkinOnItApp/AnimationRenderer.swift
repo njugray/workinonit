@@ -50,12 +50,14 @@ final class AnimationRenderer {
         frame: NSRect,
         screen: DisplayGeometry,
         displays: DisplayTopology,
+        preferences: ThemePreferences = .default,
         package: AnimationPackage
     ) -> any AnimationSurface {
         let view = AnimationView(
             frame: frame,
             screen: screen,
             displays: displays,
+            preferences: preferences,
             package: package,
             hostVersion: hostVersion,
             resourceRules: resourceRules,
@@ -134,6 +136,7 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
 
     private let screen: DisplayGeometry
     private let displays: DisplayTopology
+    private let preferences: ThemePreferences
     private let package: AnimationPackage
     private let hostVersion: String
     private let currentPayloadProvider: () -> EncodedStatusPayload
@@ -154,6 +157,7 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         frame: NSRect,
         screen: DisplayGeometry,
         displays: DisplayTopology,
+        preferences: ThemePreferences,
         package: AnimationPackage,
         hostVersion: String,
         resourceRules: Task<WKContentRuleList, any Error>,
@@ -162,6 +166,7 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
     ) {
         self.screen = screen
         self.displays = displays
+        self.preferences = preferences
         self.package = package
         self.hostVersion = hostVersion
         self.currentPayloadProvider = currentPayloadProvider
@@ -219,6 +224,7 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
                 hostVersion: hostVersion,
                 screen: screen,
                 displays: displays,
+                preferences: preferences,
                 initialPayload: initial,
                 bridgeToken: bridgeToken
             ),

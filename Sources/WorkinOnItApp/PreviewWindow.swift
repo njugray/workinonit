@@ -13,6 +13,7 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
     private let library: AnimationLibrary
     private let previewRenderer = AnimationRenderer()
     private let topologyProvider: () -> DisplayTopology
+    private let preferencesProvider: () -> ThemePreferences
 
     private let sourcePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let displayPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -30,11 +31,13 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
     init(
         library: AnimationLibrary,
         initialSnapshot: AgentStatusSnapshot,
-        topologyProvider: @escaping () -> DisplayTopology
+        topologyProvider: @escaping () -> DisplayTopology,
+        preferencesProvider: @escaping () -> ThemePreferences = { .default }
     ) {
         self.library = library
         self.liveSnapshot = initialSnapshot
         self.topologyProvider = topologyProvider
+        self.preferencesProvider = preferencesProvider
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 600),
@@ -77,7 +80,7 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
 
     func reloadAnimationIfVisible() {
         guard window?.isVisible == true else { return }
-        reloadStage()
+        refreshDisplays(reloadStage: true)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -197,7 +200,7 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
 
         displayPicker.removeAllItems()
         for item in currentTopology.items {
-            let role = item.isPrimary ? "Primary" : "Secondary"
+            let role = item.isHeroDisplay ? "★ App Primary" : (item.isPrimary ? "macOS Primary" : "Extended")
             let title = "#\(item.index + 1) \(role) (\(Int(item.width))×\(Int(item.height)))"
             displayPicker.addItem(withTitle: title)
             displayPicker.lastItem?.representedObject = item.index
@@ -273,6 +276,7 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
             frame: stageContainer.bounds,
             screen: screenGeometry,
             displays: currentTopology,
+            preferences: preferencesProvider(),
             package: package
         )
         let view = newSurface.view

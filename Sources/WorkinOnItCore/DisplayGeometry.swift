@@ -53,6 +53,7 @@ public struct DisplayGeometry: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let index: Int
     public let isPrimary: Bool
+    public let isHeroDisplay: Bool
     public let x: Double
     public let y: Double
     public let width: Double
@@ -68,6 +69,7 @@ public struct DisplayGeometry: Codable, Sendable, Equatable, Identifiable {
         id: String,
         index: Int,
         isPrimary: Bool,
+        isHeroDisplay: Bool? = nil,
         x: Double,
         y: Double,
         width: Double,
@@ -82,6 +84,7 @@ public struct DisplayGeometry: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.index = index
         self.isPrimary = isPrimary
+        self.isHeroDisplay = isHeroDisplay ?? isPrimary
         self.x = x
         self.y = y
         self.width = width
@@ -99,12 +102,20 @@ public struct DisplayGeometry: Codable, Sendable, Equatable, Identifiable {
 public struct DisplayTopology: Codable, Sendable, Equatable {
     public let count: Int
     public let primaryIndex: Int
+    public let heroIndex: Int
     public let bounds: DisplaySize
     public let items: [DisplayGeometry]
 
-    public init(count: Int, primaryIndex: Int, bounds: DisplaySize, items: [DisplayGeometry]) {
+    public init(
+        count: Int,
+        primaryIndex: Int,
+        heroIndex: Int? = nil,
+        bounds: DisplaySize,
+        items: [DisplayGeometry]
+    ) {
         self.count = count
         self.primaryIndex = primaryIndex
+        self.heroIndex = heroIndex ?? primaryIndex
         self.bounds = bounds
         self.items = items
     }
@@ -112,13 +123,19 @@ public struct DisplayTopology: Codable, Sendable, Equatable {
     public static let empty = DisplayTopology(
         count: 0,
         primaryIndex: 0,
+        heroIndex: 0,
         bounds: DisplaySize(width: 0, height: 0),
         items: []
     )
 
     /// Converts AppKit NSScreen frames (bottom-left origin, +Y up) into normalized Web coordinates
-    /// (top-left origin at (0, 0), +Y down). Index 0 is treated as the primary display (`NSScreen.screens.first`).
-    public static func fromAppKitFrames(_ rawFrames: [RawDisplayFrame]) -> DisplayTopology {
+    /// (top-left origin at (0, 0), +Y down). Index 0 is treated as the macOS primary display (`NSScreen.screens.first`).
+    /// If `preferredHeroDisplayID` matches a connected display, that display becomes the app's designated hero display
+    /// (`isHeroDisplay == true`, `heroIndex`); otherwise it gracefully falls back to the macOS primary display (index 0).
+    public static func fromAppKitFrames(
+        _ rawFrames: [RawDisplayFrame],
+        preferredHeroDisplayID: String? = nil
+    ) -> DisplayTopology {
         guard !rawFrames.isEmpty else { return .empty }
 
         let minX = rawFrames.map(\.x).min() ?? 0
@@ -128,6 +145,15 @@ public struct DisplayTopology: Codable, Sendable, Equatable {
 
         let desktopWidth = max(0, maxX - minX)
         let desktopHeight = max(0, maxY - minY)
+
+        let resolvedHeroIndex: Int
+        if let preferredHeroDisplayID,
+           !preferredHeroDisplayID.isEmpty,
+           let matched = rawFrames.firstIndex(where: { $0.id == preferredHeroDisplayID }) {
+            resolvedHeroIndex = matched
+        } else {
+            resolvedHeroIndex = 0
+        }
 
         let items = rawFrames.enumerated().map { index, raw in
             let webX = raw.x - minX
@@ -146,6 +172,7 @@ public struct DisplayTopology: Codable, Sendable, Equatable {
                 id: raw.id,
                 index: index,
                 isPrimary: index == 0,
+                isHeroDisplay: index == resolvedHeroIndex,
                 x: webX,
                 y: webY,
                 width: raw.width,
@@ -162,8 +189,31 @@ public struct DisplayTopology: Codable, Sendable, Equatable {
         return DisplayTopology(
             count: items.count,
             primaryIndex: 0,
+            heroIndex: resolvedHeroIndex,
             bounds: DisplaySize(width: desktopWidth, height: desktopHeight),
             items: items
         )
+    }
+}
+
+/// User-customizable presentation preferences injected into animation themes via `window.workinOnIt.preferences`.
+/// Themes own typography, sizing, and placement; users customize the copy.
+public struct ThemePreferences: Codable, Sendable, Equatable {
+    public static let defaultHeadline = "My agents are still workin’ on it."
+
+    /// Effective headline text to render (either the user's trimmed custom copy or `defaultHeadline`).
+    public let headlineText: String
+    /// Default fallback headline so themes can inspect whether custom copy was provided.
+    public let defaultHeadline: String
+    /// True when the user supplied non-empty custom headline text.
+    public let isCustomHeadline: Bool
+
+    public static let `default` = ThemePreferences(customHeadline: nil)
+
+    public init(customHeadline: String?) {
+        let trimmed = customHeadline?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.defaultHeadline = Self.defaultHeadline
+        self.isCustomHeadline = !trimmed.isEmpty
+        self.headlineText = trimmed.isEmpty ? Self.defaultHeadline : trimmed
     }
 }

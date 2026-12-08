@@ -60,7 +60,7 @@ See [docs/custom-animations.md](docs/custom-animations.md) for creating custom a
 │   ├── WorkinOnItCore/            # Package validation and library management
 │   └── WorkinOnItApp/             # macOS menu bar app, hotkeys, overlays, WebKit renderer
 ├── Resources/
-│   └── BuiltInAnimations/orbits/  # Built-in default animation package
+│   └── BuiltInAnimations/         # Built-in themes (Helios, Ink Tide, Chrono Atelier, Topographic Pulse, Orbits)
 ├── Tests/
 │   └── WorkinOnItCoreTests/       # Core unit tests
 ├── Scripts/
@@ -68,3 +68,7 @@ See [docs/custom-animations.md](docs/custom-animations.md) for creating custom a
 └── docs/
     └── custom-animations.md       # Custom animation package guide
 ```
+
+## Trademarks & Disclaimer
+
+All product names, tool names, and trademarks mentioned in this project (including Claude, OpenAI, Codex, Antigravity, and macOS) belong to their respective owners. **workin’ on it** is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or Apple. Built-in themes use only original geometric visual elements and indicative text abbreviations.

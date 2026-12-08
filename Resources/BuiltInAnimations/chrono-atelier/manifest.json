@@ -1,0 +1,12 @@
+{
+  "formatVersion": 1,
+  "id": "app.saver.chrono-atelier",
+  "name": "Chrono Atelier",
+  "apiVersion": 1,
+  "supportsStatus": true,
+  "supportsMultiDisplay": true,
+  "description": "Swiss dark-anodized astronomical horology with smoked-titanium cross-bezel interlocking bridge rings, engraved 3-letter watchmaker sub-dials, and understated brass typography.",
+  "previewDefaults": {
+    "scenario": "waiting"
+  }
+}

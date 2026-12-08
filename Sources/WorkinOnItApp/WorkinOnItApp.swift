@@ -190,6 +190,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                 startAvailable: hotKey != nil,
                 animations: animations,
                 updater: updater,
+                displayOptionsProvider: { Self.displayOptions(for: NSScreen.screens) },
                 onAnimationChanged: { [weak self] in
                     self?.previewWindow?.reloadAnimationIfVisible()
                 }
@@ -206,7 +207,15 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             previewWindow = PreviewWindow(
                 library: animations,
                 initialSnapshot: latestSnapshot,
-                topologyProvider: { Self.currentDisplayTopology(for: NSScreen.screens) }
+                topologyProvider: { [weak self] in
+                    Self.currentDisplayTopology(
+                        for: NSScreen.screens,
+                        preferredHeroDisplayID: self?.preferences.preferredHeroDisplayID
+                    )
+                },
+                preferencesProvider: { [weak self] in
+                    self?.preferences.themePreferences ?? .default
+                }
             )
         }
         previewWindow?.updateLiveSnapshot(latestSnapshot)
@@ -229,9 +238,18 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         } else if hotKey == nil, hotKeyHandler != nil {
             hotKey = registerStartShortcut(candidate.start)
         }
+        let presentationChanged =
+            candidate.preferredHeroDisplayID != preferences.preferredHeroDisplayID
+            || candidate.customHeadline != preferences.customHeadline
         preferences = candidate
         preferences.save()
         updateMenu()
+        if presentationChanged {
+            previewWindow?.handleScreensChanged()
+            if isShowing, let currentAnimation {
+                showCovers(on: NSScreen.screens, package: currentAnimation)
+            }
+        }
         return nil
     }
 
@@ -292,13 +310,30 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
-    private static func currentDisplayTopology(for screens: [NSScreen]) -> DisplayTopology {
+    private static func displayID(for screen: NSScreen, index: Int) -> String {
+        let displayNumber = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+            .uint32Value
+        return displayNumber.map { "display-\($0)" } ?? "display-idx-\(index)"
+    }
+
+    private static func displayOptions(for screens: [NSScreen]) -> [DisplayOption] {
+        screens.enumerated().map { index, screen in
+            let id = displayID(for: screen, index: index)
+            let name = screen.localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = name.isEmpty ? "Display \(index + 1)" : name
+            let suffix = index == 0 ? " · System Primary" : ""
+            let sizeText = "\(Int(screen.frame.size.width))×\(Int(screen.frame.size.height))"
+            return DisplayOption(id: id, title: "\(label) (\(sizeText)\(suffix))")
+        }
+    }
+
+    private static func currentDisplayTopology(
+        for screens: [NSScreen],
+        preferredHeroDisplayID: String?
+    ) -> DisplayTopology {
         let rawFrames = screens.enumerated().map { index, screen in
-            let displayNumber = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
-                .uint32Value
-            let displayID = displayNumber.map { "display-\($0)" } ?? "display-idx-\(index)"
-            return RawDisplayFrame(
-                id: displayID,
+            RawDisplayFrame(
+                id: displayID(for: screen, index: index),
                 x: Double(screen.frame.origin.x),
                 y: Double(screen.frame.origin.y),
                 width: Double(screen.frame.size.width),
@@ -306,12 +341,19 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                 scale: Double(screen.backingScaleFactor)
             )
         }
-        return DisplayTopology.fromAppKitFrames(rawFrames)
+        return DisplayTopology.fromAppKitFrames(
+            rawFrames,
+            preferredHeroDisplayID: preferredHeroDisplayID
+        )
     }
 
     private func showCovers(on screens: [NSScreen], package: AnimationPackage) {
         let oldCovers = covers
-        let topology = Self.currentDisplayTopology(for: screens)
+        let topology = Self.currentDisplayTopology(
+            for: screens,
+            preferredHeroDisplayID: preferences.preferredHeroDisplayID
+        )
+        let themePrefs = preferences.themePreferences
 
         covers = zip(screens, topology.items).map { screen, geometry in
             let cover = CoverWindow(
@@ -330,6 +372,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                 frame: CGRect(origin: .zero, size: screen.frame.size),
                 screen: geometry,
                 displays: topology,
+                preferences: themePrefs,
                 package: package
             )
             cover.contentView = surface.view
@@ -387,6 +430,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func screensChanged() {
+        settingsWindow?.refreshDisplayOptions()
         previewWindow?.handleScreensChanged()
         guard let currentAnimation else { return }
         let screens = NSScreen.screens

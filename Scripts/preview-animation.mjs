@@ -104,9 +104,11 @@ function makeDevBridgeScript(defaultScenario) {
   const params = new URLSearchParams(window.location.search);
   const displayPreset = params.get("displayPreset") || "three";
   const requestedScreen = Number(params.get("screenIndex") || "0");
+  const requestedHero = Number(params.get("heroIndex") || "0");
+  const customHeadline = (params.get("headline") || "").trim();
   const initialScenario = params.get("scenario") || ${JSON.stringify(defaultScenario || "working-multi")};
 
-  function buildTopology(preset) {
+  function buildTopology(preset, heroIdx) {
     const raw = preset === "single"
       ? [{ id: "display-1", x: 0, y: 0, width: 1440, height: 900, scale: 2 }]
       : preset === "dual"
@@ -121,10 +123,12 @@ function makeDevBridgeScript(defaultScenario) {
           ];
     const maxW = Math.max(...raw.map((r) => r.x + r.width));
     const maxH = Math.max(...raw.map((r) => r.y + r.height));
+    const safeHero = Math.max(0, Math.min(heroIdx, raw.length - 1));
     const items = raw.map((r, index) => ({
       id: r.id,
       index,
       isPrimary: index === 0,
+      isHeroDisplay: index === safeHero,
       x: r.x,
       y: r.y,
       width: r.width,
@@ -141,7 +145,7 @@ function makeDevBridgeScript(defaultScenario) {
         height: r.height / maxH
       }
     }));
-    return { count: items.length, primaryIndex: 0, bounds: { width: maxW, height: maxH }, items };
+    return { count: items.length, primaryIndex: 0, heroIndex: safeHero, bounds: { width: maxW, height: maxH }, items };
   }
 
   function deepFreeze(value) {
@@ -269,9 +273,15 @@ function makeDevBridgeScript(defaultScenario) {
     });
   }
 
-  const topology = deepFreeze(buildTopology(displayPreset));
+  const topology = deepFreeze(buildTopology(displayPreset, requestedHero));
   const safeIndex = Math.max(0, Math.min(requestedScreen, topology.items.length - 1));
   const screenInfo = topology.items[safeIndex];
+  const defaultHeadline = "My agents are still workin’ on it.";
+  const preferencesInfo = deepFreeze({
+    headlineText: customHeadline || defaultHeadline,
+    defaultHeadline,
+    isCustomHeadline: Boolean(customHeadline)
+  });
 
   let revision = 1;
   let currentStatus = makeScenario(initialScenario, revision);
@@ -291,6 +301,7 @@ function makeDevBridgeScript(defaultScenario) {
     isDevPreview: true,
     screen: screenInfo,
     displays: topology,
+    preferences: preferencesInfo,
     getStatus() { return currentStatus; },
     subscribe(listener, options) {
       if (typeof listener !== "function") throw new TypeError("subscribe expects a function");

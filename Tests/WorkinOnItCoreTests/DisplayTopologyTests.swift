@@ -51,5 +51,43 @@ final class DisplayTopologyTests: XCTestCase {
         XCTAssertEqual(right.orientation, .portrait)
         XCTAssertEqual(right.normalizedBounds.y, 0, accuracy: 0.0001)
         XCTAssertEqual(right.normalizedBounds.height, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(topology.heroIndex, 0)
+        XCTAssertTrue(primary.isHeroDisplay)
+        XCTAssertFalse(left.isHeroDisplay)
+        XCTAssertFalse(right.isHeroDisplay)
+    }
+
+    func testPreferredHeroDisplaySelectionAndFallback() {
+        let raw: [RawDisplayFrame] = [
+            RawDisplayFrame(id: "display-1", x: 0, y: 0, width: 1440, height: 900, scale: 2),
+            RawDisplayFrame(id: "display-2", x: 1440, y: 0, width: 2560, height: 1440, scale: 2),
+        ]
+
+        let customHero = DisplayTopology.fromAppKitFrames(raw, preferredHeroDisplayID: "display-2")
+        XCTAssertEqual(customHero.primaryIndex, 0)
+        XCTAssertEqual(customHero.heroIndex, 1)
+        XCTAssertTrue(customHero.items[0].isPrimary)
+        XCTAssertFalse(customHero.items[0].isHeroDisplay)
+        XCTAssertFalse(customHero.items[1].isPrimary)
+        XCTAssertTrue(customHero.items[1].isHeroDisplay)
+
+        // When preferred hero display is disconnected, fall back cleanly to macOS primary (index 0)
+        let fallback = DisplayTopology.fromAppKitFrames(raw, preferredHeroDisplayID: "display-disconnected")
+        XCTAssertEqual(fallback.heroIndex, 0)
+        XCTAssertTrue(fallback.items[0].isHeroDisplay)
+        XCTAssertFalse(fallback.items[1].isHeroDisplay)
+    }
+
+    func testThemePreferencesDefaultAndCustomHeadline() {
+        XCTAssertEqual(ThemePreferences.default.headlineText, ThemePreferences.defaultHeadline)
+        XCTAssertFalse(ThemePreferences.default.isCustomHeadline)
+
+        let whitespace = ThemePreferences(customHeadline: "   \n  ")
+        XCTAssertEqual(whitespace.headlineText, ThemePreferences.defaultHeadline)
+        XCTAssertFalse(whitespace.isCustomHeadline)
+
+        let custom = ThemePreferences(customHeadline: "  AI 正在跑代码  ")
+        XCTAssertEqual(custom.headlineText, "AI 正在跑代码")
+        XCTAssertTrue(custom.isCustomHeadline)
     }
 }

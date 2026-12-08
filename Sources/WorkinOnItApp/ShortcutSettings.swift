@@ -81,6 +81,11 @@ struct SaverShortcut: Codable, Equatable, Sendable {
     }
 }
 
+struct DisplayOption: Equatable, Sendable {
+    let id: String
+    let title: String
+}
+
 struct SaverPreferences: Codable, Equatable, Sendable {
     private static let storageKey = "shortcutPreferences"
     private static let legacyStorageKey = "快捷键设置"
@@ -88,8 +93,41 @@ struct SaverPreferences: Codable, Equatable, Sendable {
 
     var start: SaverShortcut = .standard
     var customExit: SaverShortcut?
+    var preferredHeroDisplayID: String?
+    var customHeadline: String = ""
 
     var exit: SaverShortcut { customExit ?? start }
+
+    var themePreferences: ThemePreferences {
+        ThemePreferences(customHeadline: customHeadline)
+    }
+
+    init(
+        start: SaverShortcut = .standard,
+        customExit: SaverShortcut? = nil,
+        preferredHeroDisplayID: String? = nil,
+        customHeadline: String = ""
+    ) {
+        self.start = start
+        self.customExit = customExit
+        self.preferredHeroDisplayID = preferredHeroDisplayID
+        self.customHeadline = customHeadline
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case start
+        case customExit
+        case preferredHeroDisplayID
+        case customHeadline
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.start = try container.decodeIfPresent(SaverShortcut.self, forKey: .start) ?? .standard
+        self.customExit = try container.decodeIfPresent(SaverShortcut.self, forKey: .customExit)
+        self.preferredHeroDisplayID = try container.decodeIfPresent(String.self, forKey: .preferredHeroDisplayID)
+        self.customHeadline = try container.decodeIfPresent(String.self, forKey: .customHeadline) ?? ""
+    }
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
         let data = defaults.data(forKey: storageKey)
@@ -117,13 +155,17 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
     private var preferences: SaverPreferences
     private let apply: (SaverPreferences) -> String?
     private let updater: AppUpdater?
+    private let displayOptionsProvider: () -> [DisplayOption]
     private var recording: Field?
+    private var headlineDebounceTask: Task<Void, Never>?
 
     private let startValue = NSTextField(labelWithString: "")
     private let exitValue = NSTextField(labelWithString: "")
     private let startRecord = NSButton(title: "Record…", target: nil, action: nil)
     private let exitRecord = NSButton(title: "Record…", target: nil, action: nil)
     private let linkExit = NSButton(checkboxWithTitle: "Use start shortcut to exit", target: nil, action: nil)
+    private let heroDisplayPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let headlineField = NSTextField(string: "")
     private let autoUpdates = NSButton(checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
     private let checkNow = NSButton(title: "Check Now", target: nil, action: nil)
     private let message = NSTextField(wrappingLabelWithString: "")
@@ -134,16 +176,18 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         startAvailable: Bool,
         animations: AnimationLibrary,
         updater: AppUpdater?,
+        displayOptionsProvider: @escaping () -> [DisplayOption] = { [] },
         onAnimationChanged: (() -> Void)? = nil,
         apply: @escaping (SaverPreferences) -> String?
     ) {
         self.preferences = preferences
         self.updater = updater
+        self.displayOptionsProvider = displayOptionsProvider
         self.apply = apply
         animationSettings = AnimationSettingsView(library: animations, onChange: onAnimationChanged)
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 326),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 408),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -154,6 +198,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         panel.delegate = self
         panel.contentView = makeContent()
         panel.center()
+        refreshDisplayOptions()
         refresh(error: startAvailable ? nil : "Start shortcut is currently unavailable. Please record another one.")
     }
 
@@ -168,6 +213,41 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         exitRecord.setAccessibilityLabel("Record exit shortcut")
         linkExit.target = self
         linkExit.action = #selector(setLinkedExit)
+
+        heroDisplayPicker.target = self
+        heroDisplayPicker.action = #selector(heroDisplayChanged)
+        heroDisplayPicker.setAccessibilityLabel("Primary Status Display")
+        heroDisplayPicker.widthAnchor.constraint(equalToConstant: 320).isActive = true
+
+        headlineField.placeholderString = ThemePreferences.defaultHeadline
+        headlineField.stringValue = preferences.customHeadline
+        headlineField.target = self
+        headlineField.action = #selector(headlineCommitted)
+        headlineField.setAccessibilityLabel("Screensaver Headline Text")
+        headlineField.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(headlineDidChange),
+            name: NSControl.textDidChangeNotification,
+            object: headlineField
+        )
+
+        let displayRow = NSStackView(views: [
+            NSTextField(labelWithString: "Primary display"),
+            heroDisplayPicker,
+        ])
+        displayRow.orientation = .horizontal
+        displayRow.alignment = .firstBaseline
+        displayRow.spacing = 10
+
+        let headlineRow = NSStackView(views: [
+            NSTextField(labelWithString: "Headline text"),
+            headlineField,
+        ])
+        headlineRow.orientation = .horizontal
+        headlineRow.alignment = .firstBaseline
+        headlineRow.spacing = 10
+
         autoUpdates.target = self
         autoUpdates.action = #selector(toggleAutoUpdates)
         checkNow.target = self
@@ -194,7 +274,16 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         let bottomDivider = NSBox()
         bottomDivider.boxType = .separator
         let stack = NSStackView(views: [
-            animationSettings, topDivider, grid, linkExit, message, reset, bottomDivider, updateRow,
+            animationSettings,
+            displayRow,
+            headlineRow,
+            topDivider,
+            grid,
+            linkExit,
+            message,
+            reset,
+            bottomDivider,
+            updateRow,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -215,8 +304,37 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
 
     override func showWindow(_ sender: Any?) {
         animationSettings.reload()
+        refreshDisplayOptions()
         refresh()
         super.showWindow(sender)
+    }
+
+    func refreshDisplayOptions() {
+        let options = displayOptionsProvider()
+        heroDisplayPicker.removeAllItems()
+        heroDisplayPicker.addItem(withTitle: "Follow macOS Primary (Default)")
+        heroDisplayPicker.lastItem?.representedObject = ""
+
+        if !options.isEmpty {
+            heroDisplayPicker.menu?.addItem(.separator())
+            for option in options {
+                heroDisplayPicker.addItem(withTitle: option.title)
+                heroDisplayPicker.lastItem?.representedObject = option.id
+            }
+        }
+
+        if let savedID = preferences.preferredHeroDisplayID, !savedID.isEmpty {
+            if let item = heroDisplayPicker.itemArray.first(where: { $0.representedObject as? String == savedID }) {
+                heroDisplayPicker.select(item)
+            } else {
+                heroDisplayPicker.menu?.addItem(.separator())
+                heroDisplayPicker.addItem(withTitle: "Saved Display (Disconnected)")
+                heroDisplayPicker.lastItem?.representedObject = savedID
+                heroDisplayPicker.select(heroDisplayPicker.lastItem)
+            }
+        } else {
+            heroDisplayPicker.selectItem(at: 0)
+        }
     }
 
     func capture(_ shortcut: SaverShortcut) -> Bool {
@@ -234,6 +352,35 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         }
         submit(candidate)
         return true
+    }
+
+    @objc private func heroDisplayChanged() {
+        let selectedID = heroDisplayPicker.selectedItem?.representedObject as? String ?? ""
+        var candidate = preferences
+        candidate.preferredHeroDisplayID = selectedID.isEmpty ? nil : selectedID
+        submit(candidate)
+    }
+
+    @objc private func headlineCommitted() {
+        headlineDebounceTask?.cancel()
+        commitHeadlineNow()
+    }
+
+    @objc private func headlineDidChange() {
+        headlineDebounceTask?.cancel()
+        headlineDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            self?.commitHeadlineNow()
+        }
+    }
+
+    private func commitHeadlineNow() {
+        let nextHeadline = headlineField.stringValue
+        guard nextHeadline != preferences.customHeadline else { return }
+        var candidate = preferences
+        candidate.customHeadline = nextHeadline
+        submit(candidate)
     }
 
     @objc private func recordStart() {
@@ -262,7 +409,9 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
 
     @objc private func resetPreferences() {
         recording = nil
+        headlineDebounceTask?.cancel()
         submit(SaverPreferences())
+        refreshDisplayOptions()
     }
 
     private func submit(_ candidate: SaverPreferences) {
@@ -281,6 +430,10 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         startRecord.title = recording == .start ? "Cancel" : "Record…"
         exitRecord.title = recording == .exit ? "Cancel" : "Record…"
         linkExit.state = preferences.customExit == nil ? .on : .off
+        if headlineField.stringValue != preferences.customHeadline,
+           window?.firstResponder !== headlineField.currentEditor() {
+            headlineField.stringValue = preferences.customHeadline
+        }
 
         let updatesEnabled = updater?.isConfigured ?? false
         autoUpdates.isEnabled = updatesEnabled
@@ -298,11 +451,12 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
                 ? "Press a new start shortcut."
                 : "Press a new exit key, such as Esc or a key combination."
         } else {
-            message.stringValue = "Click \"Record…\" and press a key. Changes are saved automatically."
+            message.stringValue = "Theme styles headline typography automatically; leave blank for default copy."
         }
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        commitHeadlineNow()
         guard recording != nil else { return }
         recording = nil
         refresh()

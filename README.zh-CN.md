@@ -60,7 +60,7 @@ xcrun swift test
 │   ├── WorkinOnItCore/            # 动画包校验与包库管理核心模块
 │   └── WorkinOnItApp/             # macOS 菜单栏应用、快捷键、多屏覆盖与 WebKit 渲染
 ├── Resources/
-│   └── BuiltInAnimations/orbits/  # 内置默认动画包（Orbits）
+│   └── BuiltInAnimations/         # 内置主题（Helios 曜阳星系 / Ink Tide 流体墨韵 / Chrono Atelier 机械天文仪 / Topographic Pulse 声波山脊 / Orbits）
 ├── Tests/
 │   └── WorkinOnItCoreTests/       # 核心单元测试
 ├── Scripts/
@@ -68,3 +68,7 @@ xcrun swift test
 └── docs/
     └── custom-animations.md       # 自定义动画包制作指南
 ```
+
+## 商标与免责声明
+
+本项目中提及的 Claude、OpenAI、Codex、Antigravity、macOS 等名称及相关标识均为各自所有者的商标。**workin’ on it（在干着呢）** 为独立开源项目，与 Anthropic、OpenAI、Google、Apple 等公司无任何官方关联、赞助或背书关系。内置主题均仅采用原创几何视觉元素与指示性文本标识。

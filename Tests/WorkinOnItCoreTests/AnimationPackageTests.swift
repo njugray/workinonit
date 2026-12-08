@@ -197,6 +197,40 @@ final class AnimationPackageTests: XCTestCase {
         XCTAssertEqual(library.selected?.id, "example.legacy")
     }
 
+    func testBuiltInRepositoryPackagesAreValidAndDefaultToHelios() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let builtInDir = repoRoot.appendingPathComponent("Resources/BuiltInAnimations", isDirectory: true)
+        let installedDir = tempRoot.appendingPathComponent("installed-check", isDirectory: true)
+
+        let library = AnimationLibrary(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            defaults: defaults
+        )
+        let ids = Set(library.packages.map(\.id))
+        XCTAssertEqual(
+            ids,
+            [
+                "app.saver.helios",
+                "app.saver.ink-tide",
+                "app.saver.chrono-atelier",
+                "app.saver.topographic-pulse",
+                "app.saver.orbits",
+            ]
+        )
+        XCTAssertEqual(library.selected?.id, "app.saver.helios")
+
+        for id in ["app.saver.helios", "app.saver.ink-tide", "app.saver.chrono-atelier", "app.saver.topographic-pulse"] {
+            let pkg = try XCTUnwrap(library.packages.first(where: { $0.id == id }))
+            XCTAssertTrue(pkg.isBuiltIn)
+            XCTAssertTrue(pkg.supportsStatus)
+            XCTAssertTrue(pkg.supportsMultiDisplay)
+        }
+    }
+
     // MARK: - Helpers
 
     @discardableResult

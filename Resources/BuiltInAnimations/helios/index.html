@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Helios — Solar System</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #020306;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #gl { z-index: 1; }
+    #hud { z-index: 2; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <canvas id="hud"></canvas>
+  <script>
+  (() => {
+    "use strict";
+
+    const DEFAULT_HEADLINE = "My agents are still workin’ on it.";
+    const FOCAL = 6.0;
+    const ECLIPTIC_TILT_X = 0.42; // ~24 deg oblique pitch above ecliptic plane
+    const ECLIPTIC_ROLL_Z = -0.16; // ~-9 deg epic diagonal roll
+
+    const TOOL_PALETTE = {
+      claude: [238, 152, 108],
+      codex: [126, 224, 186],
+      antigravity: [158, 150, 242],
+      other: [192, 200, 216]
+    };
+
+    const TOOL_CODE = {
+      claude: "CL",
+      codex: "CX",
+      antigravity: "AG",
+      other: "AI"
+    };
+
+    const PLANET_SPECS = [
+      { key: "mercury", orbit: 0.21, r: 0.0115, speed: 0.088, spin: 0.06, phase: 0.85 },
+      { key: "venus",   orbit: 0.29, r: 0.0165, speed: 0.064, spin: -0.03, phase: 3.55 },
+      { key: "earth",   orbit: 0.39, r: 0.0215, speed: 0.048, spin: 0.16, phase: 2.32 },
+      { key: "mars",    orbit: 0.49, r: 0.0148, speed: 0.036, spin: 0.14, phase: 5.18 },
+      { key: "jupiter", orbit: 0.76, r: 0.0420, speed: 0.021, spin: 0.24, phase: 0.52 },
+      { key: "saturn",  orbit: 0.99, r: 0.0345, speed: 0.014, spin: 0.19, phase: 5.58 },
+      { key: "uranus",  orbit: 1.22, r: 0.0225, speed: 0.0095, spin: 0.11, phase: 1.78 },
+      { key: "neptune", orbit: 1.44, r: 0.0215, speed: 0.0068, spin: 0.12, phase: 4.94 }
+    ];
+
+    // Assigned orbits for up to 4 active Agent tracking reticles (stays inside Hero Display's visual sweep)
+    const AGENT_PLANET_SLOTS = [2, 4, 5, 3]; // Earth, Jupiter, Saturn, Mars
+
+    // ---------- Bridge & Topology ----------
+    const api = window.workinOnIt || null;
+
+    function getTopology() {
+      if (api && api.screen && api.displays && Array.isArray(api.displays.items) && api.displays.items.length > 0) {
+        const items = api.displays.items;
+        const heroIdx = typeof api.displays.heroIndex === "number"
+          ? Math.max(0, Math.min(api.displays.heroIndex, items.length - 1))
+          : Math.max(0, items.findIndex((i) => i.isHeroDisplay || i.isPrimary));
+        const hero = items[heroIdx] || items[0];
+        const scr = api.screen;
+        const isHero = typeof scr.isHeroDisplay === "boolean" ? scr.isHeroDisplay : Boolean(scr.isPrimary);
+        return {
+          screen: { x: scr.x, y: scr.y, width: scr.width, height: scr.height, isHero, orientation: scr.orientation || (scr.width >= scr.height ? "landscape" : "portrait") },
+          hero: { x: hero.x, y: hero.y, width: hero.width, height: hero.height, cx: hero.x + hero.width * 0.5, cy: hero.y + hero.height * 0.5, orientation: hero.orientation || (hero.width >= hero.height ? "landscape" : "portrait") },
+          bounds: { width: Math.max(1, api.displays.bounds.width), height: Math.max(1, api.displays.bounds.height) },
+          count: items.length
+        };
+      }
+      const w = Math.max(320, window.innerWidth || 1440);
+      const h = Math.max(240, window.innerHeight || 900);
+      const ori = w >= h ? "landscape" : "portrait";
+      return {
+        screen: { x: 0, y: 0, width: w, height: h, isHero: true, orientation: ori },
+        hero: { x: 0, y: 0, width: w, height: h, cx: w * 0.5, cy: h * 0.5, orientation: ori },
+        bounds: { width: w, height: h },
+        count: 1
+      };
+    }
+
+    function getHeadline() {
+      const raw = api && api.preferences && typeof api.preferences.headlineText === "string"
+        ? api.preferences.headlineText.trim()
+        : "";
+      return raw || DEFAULT_HEADLINE;
+    }
+
+    // ---------- Agent State Aggregation (Scheme 1 Compliant, Zero Third-Party Logos) ----------
+    let targetIntensity = 0.22;
+    let smoothIntensity = 0.22;
+    let activeAgents = [];
+
+    function statePriority(state) {
+      if (state === "waiting") return 4;
+      if (state === "error") return 3;
+      if (state === "working") return 2;
+      if (state === "completed") return 1;
+      return 0;
+    }
+
+    function codeForSession(s) {
+      const key = (s.tool || "other").toLowerCase();
+      if (TOOL_CODE[key]) return TOOL_CODE[key];
+      const clean = String(s.displayName || "AI").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      return clean.length >= 2 ? clean.slice(0, 2) : "AI";
+    }
+
+    function applySnapshot(snap) {
+      if (!snap || typeof snap !== "object") return;
+      const summary = snap.summary || {};
+      const overall = summary.overallState || "idle";
+      const baseIntensity = typeof summary.intensity === "number" ? summary.intensity : 0;
+      targetIntensity = overall === "idle" || overall === "no_source"
+        ? 0.22
+        : Math.max(0.45, Math.min(1.0, baseIntensity));
+
+      const sessions = Array.isArray(snap.sessions) ? snap.sessions : [];
+      const byTool = new Map();
+      for (const s of sessions) {
+        if (!s || s.state === "idle") continue;
+        const tool = (s.tool || "other").toLowerCase();
+        const prev = byTool.get(tool);
+        if (!prev || statePriority(s.state) > statePriority(prev.state)) {
+          byTool.set(tool, s);
+        }
+      }
+
+      const ordered = Array.from(byTool.values())
+        .sort((a, b) => {
+          const order = { claude: 0, codex: 1, antigravity: 2 };
+          const oa = order[(a.tool || "").toLowerCase()] ?? 9;
+          const ob = order[(b.tool || "").toLowerCase()] ?? 9;
+          return oa - ob;
+        })
+        .slice(0, 4);
+
+      activeAgents = ordered.map((s, idx) => {
+        const tool = (s.tool || "other").toLowerCase();
+        return {
+          tool,
+          code: codeForSession(s),
+          state: s.state || "working",
+          rgb: TOOL_PALETTE[tool] || TOOL_PALETTE.other,
+          planetIdx: AGENT_PLANET_SLOTS[idx % AGENT_PLANET_SLOTS.length]
+        };
+      });
+    }
+
+    if (api && typeof api.subscribe === "function") {
+      api.subscribe(applySnapshot, { immediate: true });
+    } else {
+      // Standalone file preview default
+      applySnapshot({
+        summary: { overallState: "waiting", intensity: 0.82 },
+        sessions: [
+          { tool: "claude", displayName: "Claude", state: "working" },
+          { tool: "codex", displayName: "Codex", state: "waiting" },
+          { tool: "antigravity", displayName: "Antigravity", state: "working" }
+        ]
+      });
+    }
+
+    // ---------- Shared 3D Ecliptic Math (Identical between WebGL2 & Canvas2D HUD) ----------
+    const cosPitch = Math.cos(ECLIPTIC_TILT_X);
+    const sinPitch = Math.sin(ECLIPTIC_TILT_X);
+    const cosRoll = Math.cos(ECLIPTIC_ROLL_Z);
+    const sinRoll = Math.sin(ECLIPTIC_ROLL_Z);
+
+    function orbitPoint3D(orbitR, angle) {
+      // Orbit lies in XZ plane (x = R cos a, y = 0, z = R sin a), then pitch around X and roll around Z
+      const ox = Math.cos(angle) * orbitR;
+      const oz = Math.sin(angle) * orbitR;
+      // Pitch around X: y' = -oz * sinPitch, z' = oz * cosPitch (+oz comes toward camera -> slightly downward in +Y up space)
+      const py = -oz * sinPitch;
+      const pz = oz * cosPitch;
+      // Roll around Z
+      const rx = ox * cosRoll - py * sinRoll;
+      const ry = ox * sinRoll + py * cosRoll;
+      return [rx, ry, pz];
+    }
+
+    function project3DToScreen(pos3, sunX, sunY, sysScale, viewScaleX, viewScaleY, scrX, scrY) {
+      const persp = FOCAL / (FOCAL - pos3[2]);
+      const px = pos3[0] * persp;
+      const py = pos3[1] * persp;
+      const worldX = sunX + px * sysScale;
+      const worldY = sunY - py * sysScale; // +Y up in 3D -> +Y down in Web screen coords
+      return {
+        x: (worldX - scrX) * viewScaleX,
+        y: (worldY - scrY) * viewScaleY,
+        persp
+      };
+    }
+
+    // ---------- WebGL2 3D Analytic Sphere & Raytraced Ring Shader ----------
+    const glCanvas = document.getElementById("gl");
+    const hudCanvas = document.getElementById("hud");
+    const hudCtx = hudCanvas.getContext("2d", { alpha: true });
+
+    const gl = glCanvas.getContext("webgl2", {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: "low-power",
+      preserveDrawingBuffer: false
+    });
+
+    const VERT_SRC = `#version 300 es
+    precision highp float;
+    const vec2 POS[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    out vec2 vUv;
+    void main() {
+      vec2 p = POS[gl_VertexID];
+      vUv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+      gl_Position = vec4(p, 0.0, 1.0);
+    }`;
+
+    const FRAG_SRC = `#version 300 es
+    precision highp float;
+
+    in vec2 vUv;
+    out vec4 fragColor;
+
+    uniform vec4 uScreenRect;    // screen.x, screen.y, screen.width, screen.height
+    uniform vec2 uDesktopBounds; // bounds.width, bounds.height
+    uniform vec2 uSunXY;         // sun center in world coords
+    uniform float uSysScale;     // system scale in logical px
+    uniform float uTime;         // wrapped slow drift seconds (0..43200)
+    uniform float uIntensity;    // 0.2..1.0
+    uniform float uSunRadius;    // ~0.094 in system units
+    uniform vec4 uPlanets[9];    // xyz center in 3D system units, w = radius (0..7 planets, 8 = Moon)
+    uniform float uSpins[9];     // axial spin angle in radians
+
+    const float FOCAL = 6.0;
+    const float PI = 3.14159265359;
+
+    // Fast 3D hash & smooth value noise (completely seamless on 3D spheres!)
+    float hash31(vec3 p) {
+      p = fract(p * 0.1031);
+      p += dot(p, p.yzx + 33.33);
+      return fract((p.x + p.y) * p.z);
+    }
+
+    float noise3(vec3 p) {
+      vec3 i = floor(p);
+      vec3 f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      float n000 = hash31(i);
+      float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+      float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+      float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+      float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+      float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+      float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+      float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+      float nx00 = mix(n000, n100, f.x);
+      float nx10 = mix(n010, n110, f.x);
+      float nx01 = mix(n001, n101, f.x);
+      float nx11 = mix(n011, n111, f.x);
+      return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+    }
+
+    float fbm3(vec3 p) {
+      float sum = 0.0;
+      float amp = 0.5;
+      for (int i = 0; i < 4; i++) {
+        sum += amp * noise3(p);
+        p = p * 2.04 + vec3(17.1, 31.7, 11.3);
+        amp *= 0.5;
+      }
+      return sum;
+    }
+
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+
+    vec3 rotY(vec3 v, float a) {
+      float c = cos(a), s = sin(a);
+      return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+    }
+
+    // Analytic ray-sphere intersection returning nearest positive t (or -1.0)
+    float intersectSphere(vec3 ro, vec3 rd, vec3 center, float radius) {
+      vec3 oc = ro - center;
+      float b = dot(oc, rd);
+      float c = dot(oc, oc) - radius * radius;
+      float h = b * b - c;
+      if (h < 0.0) return -1.0;
+      float t = -b - sqrt(h);
+      return t > 0.0 ? t : -1.0;
+    }
+
+    // Photorealistic Deep Space Milky Way Dark-Rift + Multi-Magnitude Starfield
+    vec3 shadeBackground(vec2 worldXY) {
+      vec2 uv = worldXY / max(uDesktopBounds, vec2(1.0));
+      vec2 gp = (worldXY - uSunXY) / max(uDesktopBounds.x, uDesktopBounds.y);
+
+      // Diagonal galactic plane
+      float ca = cos(0.46), sa = sin(0.46);
+      vec2 r = vec2(gp.x * ca - gp.y * sa, gp.x * sa + gp.y * ca);
+      float band = exp(-pow(r.y / 0.24, 2.0));
+
+      float c1 = fbm3(vec3(r * 4.2, 1.3));
+      float c2 = fbm3(vec3(r * 9.5 + vec2(c1 * 0.45), 3.7));
+      // Cosmic dark dust rift carving through the Milky Way
+      float riftN = fbm3(vec3(r * 6.4 + vec2(c1 * 0.35), 7.1));
+      float darkRift = exp(-pow((r.y + (riftN - 0.5) * 0.14) / 0.055, 2.0)) * smoothstep(0.36, 0.72, riftN);
+
+      float core = exp(-pow((r.x - 0.18) / 0.52, 2.0)) * band;
+      float dust = max(0.0, band * (c1 * 0.62 + c2 * 0.44 - 0.26) * (1.0 - darkRift * 0.88));
+
+      vec3 col = vec3(0.008, 0.011, 0.022);
+      col += dust * vec3(0.20, 0.19, 0.28);
+      col += core * dust * vec3(0.30, 0.20, 0.10);
+
+      // Crisp tiled multi-magnitude starfield in world coordinates (100% continuous across monitor bezels!)
+      for (int layer = 0; layer < 2; layer++) {
+        float cell = layer == 0 ? 48.0 : 96.0;
+        vec2 sc = worldXY / cell;
+        vec2 id = floor(sc);
+        vec2 f = fract(sc) - 0.5;
+        float rnd = hash21(id + float(layer) * 91.7);
+        float thresh = layer == 0 ? 0.87 : 0.91;
+        if (rnd > thresh) {
+          vec2 off = vec2(hash21(id + 13.1), hash21(id + 29.7)) - 0.5;
+          float d = length(f - off * 0.72);
+          float mag = pow((rnd - thresh) / (1.0 - thresh), 2.1);
+          float rad = mix(0.028, 0.085, mag);
+          float star = smoothstep(rad, 0.0, d);
+          float tw = 0.78 + 0.22 * sin(uTime * 0.55 + rnd * 62.8);
+          float tint = hash21(id + 53.3);
+          vec3 sCol = tint < 0.25 ? vec3(0.76, 0.86, 1.0) : (tint < 0.55 ? vec3(1.0, 0.92, 0.80) : vec3(0.94, 0.96, 1.0));
+          col += sCol * star * (0.20 + mag * 0.88) * tw;
+        }
+      }
+      return col;
+    }
+
+    // Photorealistic Boiling 3D Solar Photosphere
+    vec3 shadeSun(vec3 n, vec3 viewDir) {
+      vec3 p = rotY(n, uTime * 0.035);
+      vec3 warp = vec3(
+        fbm3(p * 3.8 + vec3(uTime * 0.04, 0.0, 0.0)),
+        fbm3(p * 3.8 + vec3(5.2, -uTime * 0.03, 1.7)),
+        fbm3(p * 3.8 + vec3(1.9, 8.3, uTime * 0.035))
+      );
+      float g1 = fbm3(p * 6.5 + warp * 1.15);
+      float g2 = fbm3(p * 15.0 - warp * 0.8);
+      float ridge = 1.0 - abs(g1 * 2.0 - 1.0);
+      float heat = clamp(pow(ridge, 1.25) * 0.72 + g2 * 0.34, 0.0, 1.0);
+
+      vec3 darkSpot = vec3(0.58, 0.16, 0.03);
+      vec3 midPlasma = vec3(0.98, 0.56, 0.14);
+      vec3 hotGold = vec3(1.00, 0.89, 0.56);
+      vec3 whiteHot = vec3(1.00, 0.99, 0.93);
+
+      vec3 col = mix(darkSpot, midPlasma, smoothstep(0.08, 0.45, heat));
+      col = mix(col, hotGold, smoothstep(0.45, 0.78, heat));
+      col = mix(col, whiteHot, smoothstep(0.78, 0.98, heat));
+
+      // Physically authentic solar limb darkening + bright hot core
+      float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
+      float limb = pow(ndv, 0.52);
+      col *= (0.48 + 0.68 * limb);
+      col += vec3(0.95, 0.36, 0.08) * pow(1.0 - ndv, 3.0) * 0.65;
+      return col;
+    }
+
+    // Photorealistic 3D Procedural Planet Shading (Zero UV Seams!)
+    vec3 shadePlanet(int idx, vec3 hitPos, vec3 n, vec3 viewDir, float spin) {
+      vec3 L = normalize(-hitPos); // Exact direction to the Sun at (0,0,0)
+      float ndl = dot(n, L);
+      float diff = smoothstep(-0.08, 0.95, ndl);
+      float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
+      float fresnel = pow(1.0 - ndv, 3.2);
+      float sunFacing = smoothstep(-0.15, 0.45, ndl);
+
+      vec3 p = rotY(n, spin);
+      vec3 albedo = vec3(0.5);
+      vec3 rimCol = vec3(0.9, 0.85, 0.78);
+      float rimStrength = 0.25;
+      float spec = 0.0;
+      vec3 nightEmit = vec3(0.0);
+
+      if (idx == 0 || idx == 8) {
+        // Mercury / Moon: cratered grey-ochre regolith
+        float base = fbm3(p * 4.5);
+        float cNoise = noise3(p * 14.0);
+        float crater = smoothstep(0.35, 0.75, abs(cNoise - 0.5) * 2.0);
+        albedo = mix(vec3(0.28, 0.25, 0.23), vec3(0.76, 0.72, 0.67), base * 0.65 + crater * 0.35);
+        rimCol = vec3(0.86, 0.82, 0.76);
+      } else if (idx == 1) {
+        // Venus: thick swirling cream-gold sulfuric cloud bands
+        float sw = fbm3(p * 3.2);
+        float band = 0.5 + 0.5 * sin(p.y * 10.0 + sw * 3.4);
+        albedo = mix(vec3(0.62, 0.45, 0.26), vec3(0.95, 0.86, 0.68), band * 0.55 + fbm3(p * 6.0 + sw) * 0.45);
+        rimCol = vec3(1.0, 0.90, 0.72);
+        rimStrength = 0.45;
+      } else if (idx == 2) {
+        // Earth: deep oceans, procedural continents, polar ice, swirling clouds, ocean sun-glint, blue Rayleigh rim, night city lights!
+        float lat = abs(p.y);
+        float warp = fbm3(p * 2.4) * 0.45;
+        float elev = fbm3(p * 3.1 + vec3(warp));
+        float clouds = fbm3(rotY(n, spin * 1.25) * 4.6 + vec3(warp * 1.4));
+
+        bool isLand = elev > 0.52;
+        if (lat > 0.84 - elev * 0.08) {
+          albedo = vec3(0.90, 0.94, 0.98);
+        } else if (isLand) {
+          float arid = fbm3(p * 5.0 + vec3(4.1));
+          vec3 forest = mix(vec3(0.14, 0.33, 0.21), vec3(0.34, 0.48, 0.28), smoothstep(0.52, 0.78, elev));
+          vec3 desert = mix(vec3(0.56, 0.48, 0.32), vec3(0.72, 0.60, 0.42), arid);
+          albedo = mix(forest, desert, smoothstep(0.48, 0.68, arid));
+          // Subtle warm golden city lights on dark night hemisphere
+          float cityMask = smoothstep(0.62, 0.76, noise3(p * 24.0)) * smoothstep(0.0, -0.25, ndl) * (1.0 - smoothstep(0.54, 0.72, clouds));
+          nightEmit = vec3(1.0, 0.76, 0.40) * cityMask * 0.42;
+        } else {
+          albedo = mix(vec3(0.04, 0.13, 0.34), vec3(0.11, 0.36, 0.62), smoothstep(0.25, 0.52, elev));
+          vec3 H = normalize(L + viewDir);
+          spec = pow(max(dot(n, H), 0.0), 38.0) * 0.55 * (1.0 - smoothstep(0.52, 0.72, clouds));
+        }
+        float cloudAlpha = smoothstep(0.52, 0.78, clouds) * 0.86;
+        albedo = mix(albedo, vec3(0.95, 0.97, 1.0), cloudAlpha);
+        rimCol = vec3(0.36, 0.68, 1.0);
+        rimStrength = 0.85;
+      } else if (idx == 3) {
+        // Mars: iron-oxide rust terrain, dark basalt basins, polar ice
+        float lat = abs(p.y);
+        float m1 = fbm3(p * 4.2);
+        float basin = fbm3(p * 2.5 + vec3(2.3));
+        if (lat > 0.89 - m1 * 0.05) {
+          albedo = vec3(0.92, 0.89, 0.86);
+        } else {
+          albedo = mix(vec3(0.45, 0.18, 0.11), vec3(0.84, 0.46, 0.28), m1);
+          albedo = mix(vec3(0.28, 0.12, 0.09), albedo, smoothstep(0.34, 0.52, basin));
+        }
+        rimCol = vec3(0.95, 0.62, 0.44);
+        rimStrength = 0.42;
+      } else if (idx == 4) {
+        // Jupiter: turbulent multi-band zonal jet streams + Great Red Spot!
+        float turb = fbm3(p * 5.2) * 0.22;
+        float yWarp = p.y + turb * 0.45;
+        float b1 = sin(yWarp * 19.0);
+        float b2 = cos(yWarp * 36.0 + turb * 6.0);
+        vec3 cream = vec3(0.93, 0.87, 0.78);
+        vec3 ochre = vec3(0.84, 0.68, 0.52);
+        vec3 rust = vec3(0.64, 0.38, 0.26);
+        albedo = mix(rust, ochre, smoothstep(-0.7, 0.15, b1));
+        albedo = mix(albedo, cream, smoothstep(0.15, 0.85, b1));
+        albedo = mix(albedo, ochre * 0.95, (b2 * 0.5 + 0.5) * 0.24);
+
+        // Great Red Spot vortex
+        vec3 spotCenter = normalize(vec3(0.68, -0.34, 0.65));
+        float dSpot = length((p - spotCenter) * vec3(1.0, 1.9, 1.0));
+        if (dSpot < 0.28) {
+          float sw = 0.5 + 0.5 * sin(dSpot * 42.0);
+          albedo = mix(albedo, mix(vec3(0.76, 0.26, 0.16), vec3(0.92, 0.52, 0.34), sw), smoothstep(0.28, 0.04, dSpot));
+        }
+        rimCol = vec3(0.96, 0.86, 0.72);
+        rimStrength = 0.32;
+      } else if (idx == 5) {
+        // Saturn: silky golden-butterscotch atmospheric bands + cast ring shadow on cloud tops!
+        float turb = fbm3(p * 4.5) * 0.08;
+        float band = 0.5 + 0.5 * sin((p.y + turb) * 16.0);
+        albedo = mix(vec3(0.68, 0.58, 0.42), vec3(0.94, 0.86, 0.70), band * 0.75 + fbm3(p * 8.0) * 0.25);
+        albedo = mix(albedo, vec3(0.46, 0.43, 0.38), smoothstep(0.74, 0.98, abs(p.y)) * 0.55);
+
+        // Ray-plane test from Saturn cloud point toward Sun against Saturn's ring plane for subtle ring shadow!
+        vec3 satC = uPlanets[5].xyz;
+        float satR = uPlanets[5].w;
+        vec3 ringN = normalize(vec3(0.20, 0.91, 0.36));
+        float denom = dot(L, ringN);
+        if (abs(denom) > 0.001) {
+          float tR = dot(satC - hitPos, ringN) / denom;
+          if (tR > 0.0) {
+            vec3 rHit = hitPos + L * tR;
+            float rr = length(rHit - satC) / satR;
+            if (rr > 1.38 && rr < 2.42 && !(rr > 1.93 && rr < 2.02)) {
+              diff *= 0.42;
+            }
+          }
+        }
+        rimCol = vec3(0.96, 0.89, 0.74);
+        rimStrength = 0.34;
+      } else if (idx == 6) {
+        // Uranus: icy pale aquamarine-cyan
+        float band = 0.5 + 0.5 * sin(p.y * 8.0 + fbm3(p * 3.0) * 0.8);
+        albedo = mix(vec3(0.44, 0.74, 0.80), vec3(0.76, 0.93, 0.96), band * 0.65 + 0.2);
+        rimCol = vec3(0.68, 0.94, 0.98);
+        rimStrength = 0.55;
+      } else {
+        // Neptune: deep cobalt-sapphire + bright methane cloud streaks
+        float streak = fbm3(p * vec3(3.2, 9.0, 3.2));
+        albedo = mix(vec3(0.12, 0.26, 0.64), vec3(0.34, 0.58, 0.94), streak);
+        albedo = mix(albedo, vec3(0.84, 0.92, 1.0), smoothstep(0.72, 0.88, streak) * 0.6);
+        rimCol = vec3(0.44, 0.68, 1.0);
+        rimStrength = 0.68;
+      }
+
+      vec3 lit = albedo * (0.025 + diff * 1.08) + vec3(1.0, 0.95, 0.86) * spec;
+      lit += rimCol * fresnel * sunFacing * rimStrength;
+      lit += nightEmit;
+      return lit;
+    }
+
+    // Raytraced 3D Tilted Saturn Ring Plane with Cassini Division & Exact Cast Planet Shadow!
+    vec4 evalSaturnRing(vec3 ro, vec3 rd, out float tRing) {
+      tRing = 1e9;
+      vec3 satC = uPlanets[5].xyz;
+      float satR = uPlanets[5].w;
+      vec3 ringN = normalize(vec3(0.20, 0.91, 0.36));
+      float denom = dot(rd, ringN);
+      if (abs(denom) < 0.0005) return vec4(0.0);
+      float t = dot(satC - ro, ringN) / denom;
+      if (t <= 0.0) return vec4(0.0);
+
+      vec3 hit = ro + rd * t;
+      float r = length(hit - satC) / satR;
+      if (r < 1.32 || r > 2.48) return vec4(0.0);
+
+      tRing = t;
+      // Realistic concentric icy dust ring bands (C-ring -> B-ring -> dark Cassini Division -> A-ring -> F-ring)
+      float fine = 0.78 + 0.22 * sin(r * 135.0) * cos(r * 52.0);
+      float alpha = 0.0;
+      vec3 col = vec3(0.86, 0.78, 0.64);
+
+      if (r < 1.52) {
+        alpha = smoothstep(1.32, 1.50, r) * 0.26;
+        col = vec3(0.68, 0.60, 0.50);
+      } else if (r < 1.94) {
+        alpha = (0.68 + 0.18 * sin(r * 40.0)) * fine;
+        col = mix(vec3(0.86, 0.76, 0.60), vec3(0.97, 0.90, 0.76), smoothstep(1.52, 1.88, r));
+      } else if (r < 2.02) {
+        // Cassini Division gap!
+        alpha = 0.06;
+        col = vec3(0.32, 0.28, 0.24);
+      } else if (r < 2.40) {
+        alpha = 0.50 * fine * (1.0 - smoothstep(2.32, 2.40, r) * 0.5);
+        col = vec3(0.84, 0.76, 0.63);
+      } else {
+        alpha = smoothstep(2.48, 2.43, r) * 0.24;
+        col = vec3(0.90, 0.84, 0.72);
+      }
+
+      // Exact ray-sphere shadow cast by Saturn onto its own rings!
+      vec3 toSun = normalize(-hit);
+      float shadowHit = intersectSphere(hit + toSun * 0.001, toSun, satC, satR * 0.99);
+      float shadowFactor = shadowHit > 0.0 ? 0.14 : 1.0;
+
+      return vec4(col * shadowFactor, clamp(alpha, 0.0, 0.90));
+    }
+
+    // 3D Volumetric Sun Corona + Plasma Prominences + Ecliptic Anamorphic Flare + Asteroid Belt Dust
+    vec3 evalCosmicAtmosphere(vec2 p, vec3 ro, vec3 rd) {
+      vec3 add = vec3(0.0);
+
+      // Subtle 3D tilted Asteroid Belt dust glow between Mars (0.49) and Jupiter (0.76)
+      // Ecliptic plane normal = rotated (0, 1, 0) by pitch X and roll Z
+      vec3 ecN = normalize(vec3(-sin(-0.16) * cos(0.42), cos(-0.16) * cos(0.42), sin(0.42)));
+      float ecDen = dot(rd, ecN);
+      if (abs(ecDen) > 0.001) {
+        float tEc = dot(-ro, ecN) / ecDen;
+        if (tEc > 0.0) {
+          vec3 eHit = ro + rd * tEc;
+          float er = length(eHit);
+          float beltEnv = exp(-pow((er - 0.605) / 0.052, 2.0));
+          if (beltEnv > 0.01) {
+            float ang = atan(eHit.z, eHit.x) - uTime * 0.025;
+            float grains = pow(hash21(floor(vec2(ang * 160.0, er * 420.0))), 6.0);
+            float dust = fbm3(vec3(cos(ang) * 4.0, sin(ang) * 4.0, er * 18.0));
+            add += vec3(0.82, 0.76, 0.68) * beltEnv * (0.045 * dust + grains * 0.55);
+          }
+          // Expanding slow Solar Wind Heliosphere wave crossing all bezels
+          if (uIntensity > 0.30) {
+            float windCycle = fract(uTime * 0.052);
+            float wR = 0.14 + windCycle * 1.65;
+            float wBand = exp(-pow((er - wR) / 0.012, 2.0));
+            float wFade = pow(sin(windCycle * PI), 1.6) * 0.14 * uIntensity;
+            add += vec3(0.98, 0.82, 0.54) * wBand * wFade;
+          }
+        }
+      }
+
+      // Volumetric Solar Corona & Dynamic Plasma Prominence Wisps
+      float dSun = length(p);
+      float coronaR = max(0.001, dSun / uSunRadius);
+      float breathe = 1.0 + 0.03 * sin(uTime * 0.8) * uIntensity;
+      float c1 = exp(-coronaR * 0.68 / breathe) * (0.28 + 0.16 * uIntensity);
+      float c2 = exp(-coronaR * 2.1 / breathe) * (0.55 + 0.22 * uIntensity);
+      float c3 = exp(-coronaR * 5.2) * 0.85;
+
+      float angS = atan(p.y, p.x);
+      float rays = 0.75 + 0.25 * sin(angS * 6.0 + uTime * 0.08) * cos(angS * 3.0 - uTime * 0.05);
+      float prom = fbm3(vec3(cos(angS) * 3.2, sin(angS) * 3.2, uTime * 0.14)) * exp(-pow((coronaR - 1.12) / 0.24, 2.0));
+
+      add += vec3(0.90, 0.36, 0.10) * c1 * rays;
+      add += vec3(1.00, 0.68, 0.28) * c2;
+      add += vec3(1.00, 0.94, 0.80) * c3;
+      add += vec3(1.00, 0.58, 0.18) * prom * (0.55 + 0.35 * uIntensity);
+
+      // Razor-thin cinematic horizontal anamorphic lens flare aligned to ecliptic roll
+      float cr = cos(-0.16), sr = sin(-0.16);
+      vec2 fp = vec2(p.x * cr + p.y * sr, -p.x * sr + p.y * cr);
+      float flareX = exp(-abs(fp.x) / (uSunRadius * (4.2 + uIntensity * 2.2)));
+      float flareY = exp(-abs(fp.y) / (uSunRadius * 0.085));
+      add += vec3(1.00, 0.88, 0.66) * flareX * flareY * (0.28 + 0.20 * uIntensity);
+
+      return add;
+    }
+
+    void main() {
+      vec2 worldXY = uScreenRect.xy + vUv * uScreenRect.zw;
+      vec2 p = (worldXY - uSunXY) / uSysScale;
+      p.y = -p.y; // +Y up in 3D space
+
+      vec3 ro = vec3(0.0, 0.0, FOCAL);
+      vec3 rd = normalize(vec3(p.x, p.y, -FOCAL));
+
+      vec3 color = shadeBackground(worldXY);
+
+      // Intersect Sun + all 9 spherical bodies (8 planets + Moon) to find nearest opaque surface
+      float bestT = 1e9;
+      int bestIdx = -2; // -2 = none, -1 = Sun, 0..8 = planet/moon
+      vec4 bestPlanet = vec4(0.0);
+      float bestSpin = 0.0;
+
+      float tSun = intersectSphere(ro, rd, vec3(0.0), uSunRadius);
+      if (tSun > 0.0 && tSun < bestT) {
+        bestT = tSun;
+        bestIdx = -1;
+      }
+
+      for (int i = 0; i < 9; i++) {
+        float tP = intersectSphere(ro, rd, uPlanets[i].xyz, uPlanets[i].w);
+        if (tP > 0.0 && tP < bestT) {
+          bestT = tP;
+          bestIdx = i;
+          bestPlanet = uPlanets[i];
+          bestSpin = uSpins[i];
+        }
+      }
+
+      // Evaluate Saturn's raytraced 3D ring plane
+      float tRing;
+      vec4 ringSample = evalSaturnRing(ro, rd, tRing);
+
+      // Add deep-space volumetric corona & asteroid belt
+      vec3 atmo = evalCosmicAtmosphere(p, ro, rd);
+
+      if (bestIdx == -2) {
+        color += atmo;
+        if (ringSample.a > 0.001) {
+          color = mix(color, ringSample.rgb, ringSample.a);
+        }
+      } else if (bestIdx == -1) {
+        vec3 hit = ro + rd * bestT;
+        vec3 n = normalize(hit);
+        vec3 sunCol = shadeSun(n, -rd);
+        if (ringSample.a > 0.001 && tRing < bestT) {
+          sunCol = mix(sunCol, ringSample.rgb, ringSample.a);
+        }
+        color = sunCol + atmo * 0.25;
+      } else {
+        vec3 hit = ro + rd * bestT;
+        vec3 n = normalize(hit - bestPlanet.xyz);
+        vec3 planetCol = shadePlanet(bestIdx, hit, n, -rd, bestSpin);
+
+        if (bestPlanet.z < 0.0) {
+          planetCol += atmo * 0.55;
+        } else {
+          planetCol += atmo * 0.08;
+        }
+
+        if (ringSample.a > 0.001 && tRing < bestT) {
+          planetCol = mix(planetCol, ringSample.rgb, ringSample.a);
+        }
+        color = planetCol;
+      }
+
+      // Filmic subtle ACES-inspired tone curve + gamma polish
+      color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
+      color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.15));
+      fragColor = vec4(color, 1.0);
+    }`;
+
+    function compileShader(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    let glProgram = null;
+    let glUniforms = null;
+    if (gl) {
+      const vs = compileShader(gl.VERTEX_SHADER, VERT_SRC);
+      const fs = compileShader(gl.FRAGMENT_SHADER, FRAG_SRC);
+      if (vs && fs) {
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          glProgram = prog;
+          glUniforms = {
+            screenRect: gl.getUniformLocation(prog, "uScreenRect"),
+            desktopBounds: gl.getUniformLocation(prog, "uDesktopBounds"),
+            sunXY: gl.getUniformLocation(prog, "uSunXY"),
+            sysScale: gl.getUniformLocation(prog, "uSysScale"),
+            time: gl.getUniformLocation(prog, "uTime"),
+            intensity: gl.getUniformLocation(prog, "uIntensity"),
+            sunRadius: gl.getUniformLocation(prog, "uSunRadius"),
+            planets: gl.getUniformLocation(prog, "uPlanets"),
+            spins: gl.getUniformLocation(prog, "uSpins")
+          };
+        }
+      }
+    }
+
+    // ---------- Canvas Sizing ----------
+    let cssW = 1280, cssH = 720, hudDpr = 1, glDpr = 1;
+    function resize() {
+      cssW = Math.max(160, window.innerWidth || 1280);
+      cssH = Math.max(120, window.innerHeight || 720);
+      const rawDpr = window.devicePixelRatio || 1;
+      hudDpr = Math.min(rawDpr, 2);
+      glDpr = Math.min(rawDpr, 1.5); // Crisp Retina while staying <3% GPU!
+
+      hudCanvas.width = Math.round(cssW * hudDpr);
+      hudCanvas.height = Math.round(cssH * hudDpr);
+      glCanvas.width = Math.round(cssW * glDpr);
+      glCanvas.height = Math.round(cssH * glDpr);
+      if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    // ---------- Vector HUD Overlay (Orbits, Wakes, Scheme 1 Reticles, Cinematic Headline) ----------
+    function drawFittedText(g, text, x, y, maxW, fontSpec, baseSize, minSize) {
+      let size = baseSize;
+      g.font = fontSpec(size);
+      while (size > minSize && g.measureText(text).width > maxW) {
+        size *= 0.92;
+        g.font = fontSpec(size);
+      }
+      g.fillText(text, x, y);
+    }
+
+    function drawSolarReticle(g, x, y, rPx, ag, wallSec) {
+      const isWaiting = ag.state === "waiting";
+      const isError = ag.state === "error";
+      const isCompleted = ag.state === "completed";
+      const [cr, cg, cb] = isError ? [236, 102, 96] : isWaiting ? [242, 208, 140] : ag.rgb;
+      const ringR = Math.max(rPx * 1.85, 22);
+
+      g.save();
+      g.translate(x, y);
+
+      if (isWaiting) {
+        const pulse = 0.5 + 0.5 * Math.sin(wallSec * 1.35);
+        g.beginPath();
+        g.arc(0, 0, ringR * (1.26 + pulse * 0.14), 0, Math.PI * 2);
+        g.strokeStyle = `rgba(240, 208, 146, ${(0.12 + (1 - pulse) * 0.16).toFixed(3)})`;
+        g.lineWidth = 1.0;
+        g.stroke();
+
+        // Warm resting amber bead at 6 o'clock
+        g.beginPath();
+        g.arc(0, ringR, 2.6, 0, Math.PI * 2);
+        g.fillStyle = "rgba(246, 214, 140, 0.92)";
+        g.fill();
+      }
+
+      // Scheme 1 open astronomical observatory tracking arcs
+      g.save();
+      g.rotate(ag.state === "working" ? wallSec * 0.22 : 0);
+      g.strokeStyle = `rgba(${cr},${cg},${cb},${isCompleted ? 0.42 : 0.64})`;
+      g.lineWidth = 1.15;
+      g.lineCap = "round";
+      if (isError) {
+        g.beginPath();
+        g.arc(0, 0, ringR, -0.5, 0.9);
+        g.stroke();
+        g.beginPath();
+        g.arc(0, 0, ringR, Math.PI - 0.5, Math.PI + 0.9);
+        g.stroke();
+      } else {
+        g.beginPath();
+        g.arc(0, 0, ringR, -0.85, 1.25);
+        g.stroke();
+        g.beginPath();
+        g.arc(0, 0, ringR, Math.PI - 0.85, Math.PI + 1.25);
+        g.stroke();
+      }
+      g.restore();
+
+      // Delicate callout hairline + Scheme 1 two-letter monogram (CL / CX / AG / AI)
+      const tx = ringR * 0.92;
+      const ty = -ringR * 0.84;
+      g.beginPath();
+      g.moveTo(ringR * 0.64, -ringR * 0.64);
+      g.lineTo(tx, ty);
+      g.lineTo(tx + 12, ty);
+      g.strokeStyle = `rgba(${cr},${cg},${cb},0.46)`;
+      g.lineWidth = 0.95;
+      g.stroke();
+
+      g.fillStyle = `rgba(${Math.min(255, cr + 34)},${Math.min(255, cg + 34)},${Math.min(255, cb + 34)},0.92)`;
+      g.font = `500 ${Math.max(11, Math.round(ringR * 0.44))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      g.textAlign = "left";
+      g.textBaseline = "middle";
+      g.fillText(ag.code, tx + 16, ty);
+
+      g.restore();
+    }
+
+    // ---------- Main 60 FPS Loop (Wall-Clock Phase Locked Across Displays) ----------
+    const planetVec4 = new Float32Array(9 * 4);
+    const spinArr = new Float32Array(9);
+    let lastNow = performance.now();
+
+    function frame(now) {
+      if (!document.hidden) {
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) * 0.001));
+        lastNow = now;
+        smoothIntensity += (targetIntensity - smoothIntensity) * Math.min(1, dt * 1.8);
+
+        // Wall-clock synchronized across all WKWebViews with zero IPC!
+        const wallMs = Date.now();
+        const wallSec = (wallMs % 43200000) * 0.001; // 12h float32-safe wrap
+        const fullWallSec = wallMs * 0.001;
+
+        const topo = getTopology();
+        const scr = topo.screen;
+        const hero = topo.hero;
+
+        const sunX = hero.cx;
+        const sunY = hero.y + hero.height * (hero.orientation === "portrait" ? 0.52 : 0.56);
+        const sysScale = Math.min(hero.width * 0.72, hero.height * 1.16);
+        const sunRadius = 0.094;
+
+        // Compute exact 3D planet centers in float64 JS (zero float32 orbital drift!)
+        const planetPos3D = [];
+        for (let i = 0; i < PLANET_SPECS.length; i++) {
+          const pl = PLANET_SPECS[i];
+          const period = (Math.PI * 2) / pl.speed;
+          const ang = pl.phase + ((fullWallSec % period) * pl.speed);
+          const p3 = orbitPoint3D(pl.orbit, ang);
+          planetPos3D.push({ p3, ang, pl });
+          planetVec4[i * 4 + 0] = p3[0];
+          planetVec4[i * 4 + 1] = p3[1];
+          planetVec4[i * 4 + 2] = p3[2];
+          planetVec4[i * 4 + 3] = pl.r;
+          const spinPeriod = (Math.PI * 2) / Math.abs(pl.spin);
+          spinArr[i] = ((fullWallSec % spinPeriod) * pl.spin);
+        }
+
+        // Earth's orbiting Moon (index 8)
+        const earthP = planetPos3D[2].p3;
+        const moonPeriod = (Math.PI * 2) / 0.34;
+        const moonAng = (fullWallSec % moonPeriod) * 0.34;
+        const moonOff = orbitPoint3D(0.044, moonAng);
+        planetVec4[8 * 4 + 0] = earthP[0] + moonOff[0];
+        planetVec4[8 * 4 + 1] = earthP[1] + moonOff[1];
+        planetVec4[8 * 4 + 2] = earthP[2] + moonOff[2];
+        planetVec4[8 * 4 + 3] = 0.0052;
+        spinArr[8] = moonAng;
+
+        // 1) WebGL2 3D Analytic Sphere + Ring Ray-Casting Pass
+        if (gl && glProgram && glUniforms) {
+          gl.useProgram(glProgram);
+          gl.uniform4f(glUniforms.screenRect, scr.x, scr.y, scr.width, scr.height);
+          gl.uniform2f(glUniforms.desktopBounds, topo.bounds.width, topo.bounds.height);
+          gl.uniform2f(glUniforms.sunXY, sunX, sunY);
+          gl.uniform1f(glUniforms.sysScale, sysScale);
+          gl.uniform1f(glUniforms.time, wallSec);
+          gl.uniform1f(glUniforms.intensity, smoothIntensity);
+          gl.uniform1f(glUniforms.sunRadius, sunRadius);
+          gl.uniform4fv(glUniforms.planets, planetVec4);
+          gl.uniform1fv(glUniforms.spins, spinArr);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+
+        // 2) Crisp Retina 2D Overlay (Hairline Orbits + Trailing Wakes + Hero-Only Scheme 1 Reticles & Headline)
+        hudCtx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+        hudCtx.clearRect(0, 0, cssW, cssH);
+
+        const viewScaleX = cssW / Math.max(1, scr.width);
+        const viewScaleY = cssH / Math.max(1, scr.height);
+        const avgScale = (viewScaleX + viewScaleY) * 0.5;
+
+        const agentByPlanet = new Map();
+        for (const ag of activeAgents) agentByPlanet.set(ag.planetIdx, ag);
+
+        // Whisper-thin projected 3D elliptical orbits & luminous trailing wakes
+        for (let i = 0; i < PLANET_SPECS.length; i++) {
+          const pl = PLANET_SPECS[i];
+          const assigned = agentByPlanet.get(i);
+          const segs = 96;
+          hudCtx.beginPath();
+          for (let s = 0; s <= segs; s++) {
+            const a = (s / segs) * Math.PI * 2;
+            const pt = project3DToScreen(orbitPoint3D(pl.orbit, a), sunX, sunY, sysScale, viewScaleX, viewScaleY, scr.x, scr.y);
+            if (s === 0) hudCtx.moveTo(pt.x, pt.y);
+            else hudCtx.lineTo(pt.x, pt.y);
+          }
+          if (assigned) {
+            const [r, gr, b] = assigned.state === "waiting" ? [238, 208, 146] : assigned.rgb;
+            hudCtx.strokeStyle = `rgba(${r},${gr},${b},0.13)`;
+            hudCtx.lineWidth = 1.0;
+          } else {
+            hudCtx.strokeStyle = "rgba(218, 206, 188, 0.068)";
+            hudCtx.lineWidth = 0.75;
+          }
+          hudCtx.stroke();
+
+          // Luminous trailing orbital wake behind each planet
+          const ang = planetPos3D[i].ang;
+          const wakeSpan = assigned ? 0.72 : 0.34;
+          const wSteps = 14;
+          for (let s = 0; s < wSteps; s++) {
+            const f0 = s / wSteps;
+            const f1 = (s + 1) / wSteps;
+            const p0 = project3DToScreen(orbitPoint3D(pl.orbit, ang - wakeSpan * (1 - f0)), sunX, sunY, sysScale, viewScaleX, viewScaleY, scr.x, scr.y);
+            const p1 = project3DToScreen(orbitPoint3D(pl.orbit, ang - wakeSpan * (1 - f1)), sunX, sunY, sysScale, viewScaleX, viewScaleY, scr.x, scr.y);
+            const op = Math.pow(f1, 2.2) * (assigned ? 0.44 : 0.18);
+            hudCtx.beginPath();
+            hudCtx.moveTo(p0.x, p0.y);
+            hudCtx.lineTo(p1.x, p1.y);
+            if (assigned) {
+              const [r, gr, b] = assigned.state === "waiting" ? [246, 212, 138] : assigned.rgb;
+              hudCtx.strokeStyle = `rgba(${r},${gr},${b},${op.toFixed(3)})`;
+              hudCtx.lineWidth = 1.35;
+            } else {
+              hudCtx.strokeStyle = `rgba(235, 224, 204, ${op.toFixed(3)})`;
+              hudCtx.lineWidth = 0.9;
+            }
+            hudCtx.stroke();
+          }
+        }
+
+        // Scheme 1 Celestial Tracking Reticles & Cinematic Headline — EXCLUSIVELY on App Primary Display!
+        if (scr.isHero) {
+          for (const ag of activeAgents) {
+            const info = planetPos3D[ag.planetIdx];
+            if (!info) continue;
+            const proj = project3DToScreen(info.p3, sunX, sunY, sysScale, viewScaleX, viewScaleY, scr.x, scr.y);
+            const pad = Math.min(cssW, cssH) * 0.06;
+            if (proj.x < pad || proj.x > cssW - pad || proj.y < pad || proj.y > cssH - pad) continue;
+            const rPx = info.pl.r * sysScale * proj.persp * avgScale;
+            drawSolarReticle(hudCtx, proj.x, proj.y, rPx, ag, wallSec);
+          }
+
+          // Centered ultra-thin cinematic headline in upper deep space
+          hudCtx.save();
+          hudCtx.textAlign = "center";
+          hudCtx.textBaseline = "middle";
+          hudCtx.fillStyle = "rgba(242, 238, 230, 0.86)";
+          const skyY = cssH * (scr.orientation === "portrait" ? 0.12 : 0.14);
+          drawFittedText(
+            hudCtx,
+            getHeadline(),
+            cssW * 0.5,
+            skyY,
+            cssW * 0.84,
+            (sz) => `200 ${Math.round(sz)}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif`,
+            Math.min(cssW * 0.036, cssH * 0.054),
+            16
+          );
+          hudCtx.restore();
+        }
+      }
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>

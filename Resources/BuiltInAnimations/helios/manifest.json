@@ -1,0 +1,12 @@
+{
+  "formatVersion": 1,
+  "id": "app.saver.helios",
+  "name": "Helios — Solar System",
+  "apiVersion": 1,
+  "supportsStatus": true,
+  "supportsMultiDisplay": true,
+  "description": "Photorealistic WebGL2 3D Solar System with boiling plasma Sun, 3D ray-cast planets, Saturn rings, multi-display deep space continuity, and celestial agent tracking reticles.",
+  "previewDefaults": {
+    "scenario": "waiting"
+  }
+}
