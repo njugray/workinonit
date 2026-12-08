@@ -876,7 +876,7 @@
           vec2 off = vec2(hash21(id + 13.1), hash21(id + 29.7)) - 0.5;
           float d = length(f - off * 0.72);
           float mag = pow((rnd - thresh) / (1.0 - thresh), 2.1);
-          float rad = mix(0.032, 0.095, mag);
+          float rad = mix(0.038, 0.098, mag);
           float star = smoothstep(rad, 0.0, d);
           float tw = 0.86 + 0.14 * sin(uTime * 0.26 + rnd * 62.8);
           float tint = hash21(id + 53.3);
@@ -1004,7 +1004,38 @@
       return lit;
     }
 
-    vec4 evalSaturnRing(vec3 ro, vec3 rd, out float tRing) {
+    vec2 rot2D(vec2 v, float a) {
+      float c = cos(a), s = sin(a);
+      return vec2(v.x * c - v.y * s, v.x * s + v.y * c);
+    }
+
+    float evalBeltLayer(vec2 pos, float cellSize, float thresh, float pxFootprint, float seed) {
+      float pxInCell = pxFootprint / cellSize;
+      float nyquistFade = 1.0 - smoothstep(0.10, 0.19, pxInCell);
+      if (nyquistFade <= 0.001) return 0.0;
+
+      vec2 gc = pos / cellSize;
+      vec2 gid = floor(gc);
+      vec2 gf = fract(gc) - 0.5;
+
+      float rnd = hash21(gid + seed);
+      if (rnd <= thresh) return 0.0;
+
+      vec2 off = (vec2(hash21(gid + seed + 7.3), hash21(gid + seed + 19.1)) - 0.5) * 0.44;
+      float d = length(gf - off);
+      if (d > 0.275) return 0.0;
+
+      float sizeRank = (rnd - thresh) / (1.0 - thresh);
+      float r0 = mix(0.036, 0.082, sizeRank);
+      float sigma = max(r0, pxInCell * 1.18);
+      float energy = (r0 * r0) / (sigma * sigma);
+      float gauss = exp(-0.5 * (d * d) / (sigma * sigma));
+      float cellWin = 1.0 - smoothstep(0.16, 0.275, d);
+      float albedoVar = 0.55 + 0.45 * hash21(gid + seed + 41.7);
+      return gauss * cellWin * energy * nyquistFade * albedoVar;
+    }
+
+    vec4 evalSaturnRing(vec3 ro, vec3 rd, float pxStep, out float tRing) {
       tRing = 1e9;
       vec3 satC = uPlanets[5].xyz;
       float satR = uPlanets[5].w;
@@ -1018,14 +1049,18 @@
       if (r < 1.32 || r > 2.48) return vec4(0.0);
 
       tRing = t;
-      float fine = 0.78 + 0.22 * sin(r * 135.0) * cos(r * 52.0);
+      float ringPxR = (pxStep * (t / FOCAL) / max(abs(denom), 0.10)) / max(satR, 0.001);
+      float fineAtten = 1.0 - smoothstep(0.012, 0.048, ringPxR);
+      float fine = mix(0.84, 0.78 + 0.22 * sin(r * 135.0) * cos(r * 52.0), fineAtten);
+      float aaR = max(0.018, ringPxR * 1.15);
       float alpha = 0.0;
       vec3 col = vec3(0.86, 0.78, 0.64);
       if (r < 1.52) {
-        alpha = smoothstep(1.32, 1.50, r) * 0.26;
+        alpha = smoothstep(1.32, 1.32 + max(0.18, aaR), r) * 0.26;
         col = vec3(0.68, 0.60, 0.50);
       } else if (r < 1.94) {
-        alpha = (0.68 + 0.18 * sin(r * 40.0)) * fine;
+        float medBand = mix(0.76, 0.68 + 0.18 * sin(r * 40.0), 1.0 - smoothstep(0.04, 0.12, ringPxR));
+        alpha = medBand * fine;
         col = mix(vec3(0.86, 0.76, 0.60), vec3(0.97, 0.90, 0.76), smoothstep(1.52, 1.88, r));
       } else if (r < 2.02) {
         alpha = 0.06;
@@ -1034,7 +1069,7 @@
         alpha = 0.50 * fine * (1.0 - smoothstep(2.32, 2.40, r) * 0.5);
         col = vec3(0.84, 0.76, 0.63);
       } else {
-        alpha = smoothstep(2.48, 2.43, r) * 0.24;
+        alpha = (1.0 - smoothstep(2.48 - max(0.05, aaR), 2.48, r)) * 0.24;
         col = vec3(0.90, 0.84, 0.72);
       }
 
@@ -1044,11 +1079,11 @@
       return vec4(col * shadowFactor, clamp(alpha, 0.0, 0.90));
     }
 
-    vec3 evalCosmicAtmosphere(vec2 p, vec3 ro, vec3 rd) {
+    vec3 evalCosmicAtmosphere(vec2 p, vec3 ro, vec3 rd, float pxStep) {
       vec3 add = vec3(0.0);
       vec3 ecN = normalize(vec3(-sin(uRollZ) * cos(uPitchX), cos(uRollZ) * cos(uPitchX), sin(uPitchX)));
       float ecDen = dot(rd, ecN);
-      if (abs(ecDen) > 0.001) {
+      if (abs(ecDen) > 0.012) {
         float tEc = dot(-ro, ecN) / ecDen;
         if (tEc > 0.0) {
           vec3 eHit = ro + rd * tEc;
@@ -1057,36 +1092,36 @@
           float cR = cos(-uRollZ), sR = sin(-uRollZ);
           vec2 u1 = vec2(eHit.x * cR - eHit.y * sR, eHit.x * sR + eHit.y * cR);
           float ezLocal = -u1.y * sin(uPitchX) + eHit.z * cos(uPitchX);
+          vec2 ecPlane = vec2(u1.x, ezLocal);
           float beltAngBase = atan(ezLocal, u1.x) - uCamYaw;
+          float horizonFade = smoothstep(0.012, 0.075, abs(ecDen));
+          float pxFootprint = pxStep * (tEc / FOCAL) / max(abs(ecDen), 0.06);
 
-          float beltEnv = exp(-pow((er - uBeltRadius) / uBeltWidth, 2.0));
-          if (beltEnv > 0.01) {
-            float ang = beltAngBase + uTime * 0.0045;
-            vec2 bc = vec2(ang * 92.0, er * 210.0);
-            vec2 bid = floor(bc);
-            vec2 bf = fract(bc) - 0.5;
-            float brnd = hash21(bid);
-            float rock = 0.0;
-            if (brnd > 0.58) {
-              vec2 boff = (vec2(hash21(bid + 7.3), hash21(bid + 19.1)) - 0.5) * 0.62;
-              float bd = length(bf - boff);
-              float bsz = mix(0.06, 0.20, (brnd - 0.58) / 0.42);
-              rock = smoothstep(bsz, bsz * 0.15, bd) * (0.45 + 0.55 * hash21(bid + 41.7));
-            }
-            float dustBand = 0.55 + 0.45 * sin(ang * 5.0 + er * 28.0) * cos(ang * 3.0 - er * 17.0);
-            add += vec3(0.84, 0.78, 0.68) * beltEnv * (0.036 * dustBand + rock * 0.46) * 0.68;
+          float beltEnv = exp(-pow((er - uBeltRadius) / uBeltWidth, 2.0)) * horizonFade;
+          if (beltEnv > 0.008) {
+            float spinA = uTime * 0.0038;
+            vec2 posA = rot2D(ecPlane, -uCamYaw + spinA);
+            float ang = beltAngBase + spinA;
+            float rock1 = evalBeltLayer(posA, 0.032, 0.60, pxFootprint, 11.3);
+            float rock2 = evalBeltLayer(posA + vec2(0.013, -0.009), 0.020, 0.66, pxFootprint, 47.9);
+            float unresolved = smoothstep(0.10, 0.20, pxFootprint / 0.032);
+            float dustBand = 0.62 + 0.38 * sin(ang * 5.0 + er * 24.0) * cos(ang * 3.0 - er * 15.0);
+            float beltLum = (0.042 + 0.024 * unresolved) * dustBand + rock1 * 0.34 + rock2 * 0.19;
+            add += vec3(0.84, 0.77, 0.67) * beltEnv * beltLum * 0.68;
           }
 
           float kuiperR = uBeltRadius > 0.65 ? 2.52 : 1.66;
-          float kEnv = exp(-pow((er - kuiperR) / 0.16, 2.0));
-          if (kEnv > 0.01) {
-            float kAng = beltAngBase + uTime * 0.0015;
-            vec2 kc = vec2(kAng * 120.0, er * 170.0);
-            vec2 kid = floor(kc);
-            vec2 kf = fract(kc) - 0.5;
-            float krnd = hash21(kid + 103.5);
-            float kRock = krnd > 0.72 ? smoothstep(0.16, 0.02, length(kf)) * 0.34 : 0.0;
-            add += vec3(0.68, 0.76, 0.92) * kEnv * (0.018 + kRock) * 0.68;
+          float kEnv = exp(-pow((er - kuiperR) / 0.18, 2.0)) * horizonFade;
+          if (kEnv > 0.008) {
+            float spinK = uTime * 0.0014;
+            vec2 posK = rot2D(ecPlane, -uCamYaw + spinK);
+            float kAng = beltAngBase + spinK;
+            float kRock1 = evalBeltLayer(posK, 0.056, 0.64, pxFootprint, 103.5);
+            float kRock2 = evalBeltLayer(posK + vec2(-0.019, 0.023), 0.034, 0.70, pxFootprint, 179.1);
+            float kUnresolved = smoothstep(0.10, 0.20, pxFootprint / 0.056);
+            float kDust = 0.68 + 0.32 * sin(kAng * 3.0 + er * 11.0) * cos(kAng * 2.0 - er * 8.0);
+            float kLum = (0.024 + 0.014 * kUnresolved) * kDust + kRock1 * 0.24 + kRock2 * 0.14;
+            add += vec3(0.66, 0.76, 0.92) * kEnv * kLum * 0.68;
           }
         }
       }
@@ -1148,8 +1183,8 @@
       }
 
       float tRing;
-      vec4 ringSample = evalSaturnRing(ro, rd, tRing);
-      vec3 atmo = evalCosmicAtmosphere(p, ro, rd);
+      vec4 ringSample = evalSaturnRing(ro, rd, pxStep, tRing);
+      vec3 atmo = evalCosmicAtmosphere(p, ro, rd, pxStep);
       vec3 spaceCol = bgColor + atmo;
       if (ringSample.a > 0.001) spaceCol = mix(spaceCol, ringSample.rgb, ringSample.a);
 
