@@ -299,7 +299,7 @@ enum HeliosMeshGenerator {
         return HeliosIndexedMesh(vertexBuffer: vb, indexBuffer: ib, indexCount: indices.count, indexType: .uint16)
     }
 
-    static func makeStarInstances(device: MTLDevice, count: Int = 18_000) -> (buffer: MTLBuffer, count: Int)? {
+    static func makeStarInstances(device: MTLDevice, count: Int = 4_800) -> (buffer: MTLBuffer, count: Int)? {
         var rng = DeterministicRNG(seed: 0x48454C494F535F53)
         var stars: [StarInstance] = []
         stars.reserveCapacity(count)
@@ -324,9 +324,9 @@ enum HeliosMeshGenerator {
             }
 
             let magRand = rng.nextFloat()
-            let magPower = powf(magRand, 4.4) // Realistic luminosity distribution: mostly dim, rare jewel-like bright stars
-            let radiusPt = 1.15 + magPower * 2.55
-            let radiance = 0.14 + magPower * 2.65
+            let magPower = powf(magRand, 5.2) // Quiet jewel-like bright stars over deep velvety black sky
+            let radiusPt = 0.85 + magPower * 1.85
+            let radiance = 0.018 + magPower * 1.45
 
             // Blackbody tint spectrum (O/B blue-white -> A white -> G yellow-white -> K amber -> M soft rose)
             let tempT = rng.nextFloat()
@@ -352,7 +352,7 @@ enum HeliosMeshGenerator {
             length: MemoryLayout<StarInstance>.stride * stars.count,
             options: .storageModeShared
         ) else { return nil }
-        buffer.label = "Helios 18k Starfield"
+        buffer.label = "Helios 4.8k Starfield"
         return (buffer, stars.count)
     }
 
@@ -362,8 +362,8 @@ enum HeliosMeshGenerator {
         beltWidth: Float,
         kuiperRadius: Float,
         kuiperWidth: Float,
-        mainCount: Int = 18_000,
-        kuiperCount: Int = 12_000
+        mainCount: Int = 3_600,
+        kuiperCount: Int = 2_200
     ) -> (buffer: MTLBuffer, count: Int)? {
         var rng = DeterministicRNG(seed: 0x41535445524F4944)
         let total = mainCount + kuiperCount
@@ -401,10 +401,10 @@ enum HeliosMeshGenerator {
             let spinSpeed = rng.nextRange(0.18, 0.85) * (rng.nextFloat() < 0.5 ? 1.0 : -1.0)
             let phase = rng.nextRange(0, 2.0 * .pi)
 
-            let shade = rng.nextRange(0.55, 1.05)
+            let shade = rng.nextRange(0.14, 0.34)
             let albedo: SIMD3<Float> = isKuiper
-                ? SIMD3<Float>(0.54, 0.66, 0.82) * shade
-                : SIMD3<Float>(0.76, 0.68, 0.58) * shade
+                ? SIMD3<Float>(0.34, 0.44, 0.60) * (shade * 0.72)
+                : SIMD3<Float>(0.58, 0.50, 0.42) * shade
 
             instances.append(AsteroidInstance(
                 orbitAndY: SIMD4<Float>(orbitR, baseAngle, yOffset, orbitSpeed),

@@ -155,11 +155,11 @@ fragment float4 skyboxFragment(
     duvdy.x = fract(duvdy.x + 0.5) - 0.5;
     float3 milky = milkyWayTex.sample(wrapSampler, uv, gradient2d(duvdx, duvdy)).rgb;
 
-    // 暗夜低亮 dark velvet sky floor: crush compression shadows cleanly, preserve rich dust lanes
+    // 暗夜低亮 dark velvet sky floor: crush compression shadows cleanly, preserve deep cosmic void
     float luma = dot(milky, float3(0.2126, 0.7152, 0.0722));
-    float bandMask = smoothstep(0.025, 0.28, luma);
-    float3 deepVoid = float3(0.0020, 0.0030, 0.0062);
-    float3 galColor = milky * mix(0.10, 0.42, bandMask) * float3(0.86, 0.92, 1.12);
+    float bandMask = smoothstep(0.08, 0.42, luma);
+    float3 deepVoid = float3(0.00025, 0.00035, 0.00080);
+    float3 galColor = milky * mix(0.012, 0.095, bandMask) * float3(0.84, 0.90, 1.10);
     return float4(deepVoid + galColor, 1.0);
 }
 
@@ -196,9 +196,9 @@ vertex StarVSOut starVertex(
         return out;
     }
 
-    // Clamp minimum star disc radius >= 1.55 physical pixels to eliminate sub-pixel shimmering forever
+    // Clamp minimum star disc radius >= 1.25 physical pixels to eliminate sub-pixel shimmering while staying crisp
     float pxScale = frame.viewportInfo.z;
-    float desiredPx = max(1.55 * pxScale, s.dirAndRadius.w * pxScale);
+    float desiredPx = max(1.25 * pxScale, s.dirAndRadius.w * pxScale);
     float ndcScaleX = (desiredPx * 2.0) / max(frame.viewportInfo.x, 1.0);
     float ndcScaleY = (desiredPx * 2.0) / max(frame.viewportInfo.y, 1.0);
 
@@ -304,9 +304,9 @@ vertex AsteroidVSOut asteroidVertex(
     float maxLocalR = max(inst.scaleAndSpin.x, max(inst.scaleAndSpin.y, inst.scaleAndSpin.z));
     float pxDiam = maxLocalR * 2.0 * pxPerUnit;
 
-    // Anti-flicker Nyquist clamp: gently widen tiny rocks to >= 1.15px while dimming energy smoothly
-    float clampScale = (pxDiam < 1.15) ? clamp(1.15 / max(pxDiam, 0.05), 1.0, 2.2) : 1.0;
-    float subpixelFade = smoothstep(0.18, 1.15, pxDiam) / (clampScale * clampScale);
+    // Anti-flicker Nyquist clamp: melt microscopic sub-pixel gravel cleanly into black
+    float clampScale = (pxDiam < 1.15) ? clamp(1.15 / max(pxDiam, 0.05), 1.0, 1.5) : 1.0;
+    float subpixelFade = smoothstep(0.26, 1.15, pxDiam) / (clampScale * clampScale);
     if (subpixelFade < 0.015) {
         out.clipPos = float4(-10.0, -10.0, 2.0, 1.0);
         out.worldNormal = float3(0, 1, 0);
@@ -339,8 +339,8 @@ fragment float4 asteroidFragment(
     float3 V = normalize(frame.cameraPosTime.xyz - in.worldPos);
 
     float ndl = max(dot(N, L), 0.0);
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5) * 0.25 * smoothstep(-0.2, 0.5, dot(N, L));
-    float3 col = in.albedo * (0.045 + ndl * 0.92 + rim) * in.visibility;
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.10 * smoothstep(-0.2, 0.5, dot(N, L));
+    float3 col = in.albedo * (0.008 + ndl * 0.46 + rim) * in.visibility;
     return float4(col, 1.0);
 }
 
@@ -915,3 +915,74 @@ fragment float4 compositeFragment(
     finalLinear = max(float3(0.0), finalLinear + dither * max(finalLinear * 0.012, 0.00008));
     return float4(finalLinear, 1.0);
 }
+
+// MARK: - 14. Camera-Anchored Eclipse Gold Headline Typography (CoreText Atlas)
+
+struct HeadlineUniforms {
+    float4 rectNDC;         // x0, yBot, x1, yTop in Metal NDC [-1, 1]
+    float4 sunUvAndGlyphV;  // xy = Sun screen UV, zw = (glyphMinV, glyphMaxV)
+    float4 params;          // x = viewAspect, y = brightness, z = edrHeadroom, w = unused
+};
+
+struct HeadlineVSOut {
+    float4 clipPos [[position]];
+    float2 uv;
+    float2 screenUV;
+};
+
+vertex HeadlineVSOut headlineVertex(
+    uint vid [[vertex_id]],
+    constant HeadlineUniforms& u [[buffer(1)]]
+) {
+    constexpr float2 kQuad[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(1.0, 1.0),
+        float2(0.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0)
+    };
+    float2 q = kQuad[vid];
+    float ndcX = mix(u.rectNDC.x, u.rectNDC.z, q.x);
+    float ndcY = mix(u.rectNDC.w, u.rectNDC.y, q.y);
+
+    HeadlineVSOut out;
+    out.clipPos = float4(ndcX, ndcY, 0.0, 1.0);
+    out.uv = q;
+    out.screenUV = float2(ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5);
+    return out;
+}
+
+fragment float4 headlineFragment(
+    HeadlineVSOut in [[stage_in]],
+    constant HeadlineUniforms& u [[buffer(1)]],
+    texture2d<float> headlineTex [[texture(0)]],
+    sampler clampSampler [[sampler(1)]]
+) {
+    float cov = headlineTex.sample(clampSampler, in.uv).a;
+    float haloRaw = headlineTex.sample(clampSampler, in.uv, level(2.8f)).a;
+    float ambientShadow = clamp((haloRaw - cov * 0.78) * 0.70, 0.0, 0.62);
+
+    if (cov < 0.004 && ambientShadow < 0.004) discard_fragment();
+
+    float minV = u.sunUvAndGlyphV.z;
+    float maxV = u.sunUvAndGlyphV.w;
+    float gY = clamp((in.uv.y - minV) / max(maxV - minV, 0.02), 0.0, 1.0);
+
+    float2 deltaSun = in.screenUV - u.sunUvAndGlyphV.xy;
+    deltaSun.x *= max(u.params.x, 0.1);
+    float sunBloomBias = exp(-length(deltaSun) * 2.0);
+
+    // 鎏金日蚀渐变 (Eclipse Gold) in linear extendedLinearSRGB
+    float diag = clamp(gY * 0.78 + (in.uv.x - 0.35) * 0.22 - sunBloomBias * 0.18, 0.0, 1.0);
+    float3 cTop = float3(1.00, 0.79, 0.48);
+    float3 cMid = float3(0.68, 0.39, 0.15);
+    float3 cBot = float3(0.22, 0.13, 0.07);
+    float3 fillCol = mix(mix(cTop, cMid, smoothstep(0.0, 0.52, diag)), cBot, smoothstep(0.45, 1.0, diag));
+
+    float edrExtra = max(0.0, u.params.z - 1.0);
+    fillCol *= (1.0 + sunBloomBias * edrExtra * 0.22);
+
+    float fillAlpha = cov * clamp(u.params.y * 0.96, 0.0, 1.0);
+    float3 premulShadow = float3(0.006, 0.008, 0.014) * ambientShadow * (1.0 - fillAlpha);
+    float3 premulFill = fillCol * fillAlpha;
+    float outA = clamp(fillAlpha + ambientShadow * (1.0 - fillAlpha), 0.0, 1.0);
+    return float4(premulShadow + premulFill, outA);
+}
+

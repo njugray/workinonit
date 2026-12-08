@@ -35,6 +35,12 @@ struct BloomUniforms {
     var texelAndParams: SIMD4<Float>
 }
 
+struct HeadlineUniforms {
+    var rectNDC: SIMD4<Float>
+    var sunUvAndGlyphV: SIMD4<Float>
+    var params: SIMD4<Float>
+}
+
 /// Strictly nonisolated triple-buffering frame slot counter.
 /// Keeping `addCompletedHandler` registration outside any `@MainActor` context ensures
 /// Swift 6 never injects a MainActor queue assertion into Metal's completion queue.
@@ -264,6 +270,7 @@ final class HeliosMetalEngine {
     private var bloomDownsamplePSO: MTLRenderPipelineState?
     private var bloomUpsamplePSO: MTLRenderPipelineState?
     private var compositePSO: MTLRenderPipelineState?
+    private var headlinePSO: MTLRenderPipelineState?
 
     // Depth & Samplers
     private var depthOpaqueState: MTLDepthStencilState?
@@ -298,6 +305,8 @@ final class HeliosMetalEngine {
     private var saturnRingTexture: MTLTexture?
     private var fallbackWhiteTexture: MTLTexture?
     private var fallbackNormalTexture: MTLTexture?
+    private var currentHeadlineText: String = ThemePreferences.defaultHeadline
+    private var headlineAtlas: HeliosHeadlineAtlas?
 
     // Shared Dynamic Simulation State
     private(set) var cameraState: HeliosCameraState = HeliosCameraState.load()
@@ -333,6 +342,11 @@ final class HeliosMetalEngine {
         buildStates(library: library)
         buildSharedGeometry()
         loadTextures()
+        headlineAtlas = HeliosHeadlineTexture.build(
+            device: device,
+            commandQueue: queue,
+            text: currentHeadlineText
+        )
         self.isOperational = (planetPSO != nil && compositePSO != nil && sphereMesh != nil)
     }
 
@@ -340,6 +354,17 @@ final class HeliosMetalEngine {
 
     func updateStatus(_ snapshot: AgentStatusSnapshot) {
         currentSnapshot = snapshot
+    }
+
+    func updatePreferences(_ preferences: ThemePreferences) {
+        let nextHeadline = preferences.headlineText
+        guard nextHeadline != currentHeadlineText || headlineAtlas == nil else { return }
+        currentHeadlineText = nextHeadline
+        headlineAtlas = HeliosHeadlineTexture.build(
+            device: device,
+            commandQueue: commandQueue,
+            text: nextHeadline
+        )
     }
 
     func addCameraObserver(_ owner: AnyObject, handler: @escaping (HeliosCameraState) -> Void) {
@@ -666,14 +691,14 @@ final class HeliosMetalEngine {
                     let kuiperMesh = isMulti ? multiKuiperMesh : singleKuiperMesh
 
                     if let bm = beltMesh {
-                        var bUni = makeBeltUniforms(tint: SIMD3<Float>(0.84, 0.76, 0.62), radius: layout.beltRadius, width: layout.beltWidth, alpha: 0.022)
+                        var bUni = makeBeltUniforms(tint: SIMD3<Float>(0.76, 0.68, 0.56), radius: layout.beltRadius, width: layout.beltWidth, alpha: 0.0028)
                         enc.setVertexBuffer(bm.vertexBuffer, offset: 0, index: 0)
                         enc.setVertexBytes(&bUni, length: MemoryLayout<PlanetUniforms>.stride, index: 2)
                         enc.setFragmentBytes(&bUni, length: MemoryLayout<PlanetUniforms>.stride, index: 2)
                         enc.drawIndexedPrimitives(type: .triangle, indexCount: bm.indexCount, indexType: bm.indexType, indexBuffer: bm.indexBuffer, indexBufferOffset: 0)
                     }
                     if let km = kuiperMesh {
-                        var kUni = makeBeltUniforms(tint: SIMD3<Float>(0.58, 0.72, 0.92), radius: layout.kuiperRadius, width: layout.kuiperWidth, alpha: 0.015)
+                        var kUni = makeBeltUniforms(tint: SIMD3<Float>(0.52, 0.66, 0.88), radius: layout.kuiperRadius, width: layout.kuiperWidth, alpha: 0.0018)
                         enc.setVertexBuffer(km.vertexBuffer, offset: 0, index: 0)
                         enc.setVertexBytes(&kUni, length: MemoryLayout<PlanetUniforms>.stride, index: 2)
                         enc.setFragmentBytes(&kUni, length: MemoryLayout<PlanetUniforms>.stride, index: 2)
@@ -853,6 +878,56 @@ final class HeliosMetalEngine {
             enc.setFragmentTexture(targets.bloomMips[0], index: 1)
             if let cs = clampLinearSampler { enc.setFragmentSamplerState(cs, index: 1) }
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+
+            if screen.isHeroDisplay,
+               let hPSO = headlinePSO,
+               let atlas = headlineAtlas,
+               boundsSize.width > 16,
+               boundsSize.height > 16 {
+                let viewW = Float(boundsSize.width)
+                let viewH = Float(boundsSize.height)
+                let leftPt: Float = 38.0
+                let topPt: Float = 26.0
+                var quadH = min(max(viewH * 0.125, 58.0), 116.0)
+                var quadW = quadH * atlas.aspect
+                let maxW = viewW * 0.74
+                if quadW > maxW {
+                    let shrink = maxW / max(quadW, 1.0)
+                    quadW = maxW
+                    quadH *= shrink
+                }
+
+                let x0 = (leftPt / viewW) * 2.0 - 1.0
+                let x1 = ((leftPt + quadW) / viewW) * 2.0 - 1.0
+                let yTop = 1.0 - (topPt / viewH) * 2.0
+                let yBot = 1.0 - ((topPt + quadH) / viewH) * 2.0
+
+                let sunClip = viewProj * SIMD4<Float>(0, 0, 0, 1)
+                let sunU: Float
+                let sunV: Float
+                if abs(sunClip.w) > 1e-4 {
+                    let sNdcX = sunClip.x / sunClip.w
+                    let sNdcY = sunClip.y / sunClip.w
+                    sunU = sNdcX * 0.5 + 0.5
+                    sunV = 0.5 - sNdcY * 0.5
+                } else {
+                    sunU = 0.5
+                    sunV = 0.5
+                }
+
+                var hUni = HeadlineUniforms(
+                    rectNDC: SIMD4<Float>(x0, yBot, x1, yTop),
+                    sunUvAndGlyphV: SIMD4<Float>(sunU, sunV, atlas.glyphMinV, atlas.glyphMaxV),
+                    params: SIMD4<Float>(viewW / max(viewH, 1.0), 0.94, min(max(edrHeadroom, 1.0), 1.42), 0)
+                )
+                enc.setRenderPipelineState(hPSO)
+                enc.setVertexBytes(&hUni, length: MemoryLayout<HeadlineUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&hUni, length: MemoryLayout<HeadlineUniforms>.stride, index: 1)
+                enc.setFragmentTexture(atlas.texture, index: 0)
+                if let cs = clampLinearSampler { enc.setFragmentSamplerState(cs, index: 1) }
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
+
             enc.endEncoding()
         }
 
@@ -939,6 +1014,7 @@ final class HeliosMetalEngine {
         bloomDownsamplePSO = makePostPSO("fullscreenVertex", "bloomDownsampleFragment", blend: .opaque)
         bloomUpsamplePSO = makePostPSO("fullscreenVertex", "bloomUpsampleFragment", blend: .additive)
         compositePSO = makePostPSO("fullscreenVertex", "compositeFragment", blend: .opaque)
+        headlinePSO = makePostPSO("headlineVertex", "headlineFragment", blend: .premultiplied)
 
         let opaqueD = MTLDepthStencilDescriptor()
         opaqueD.depthCompareFunction = .less
@@ -1045,7 +1121,7 @@ final class HeliosMetalEngine {
             segments: 160
         )
 
-        if let s = HeliosMeshGenerator.makeStarInstances(device: device, count: 18_000) {
+        if let s = HeliosMeshGenerator.makeStarInstances(device: device, count: 4_800) {
             starBuffer = s.buffer
             starCount = s.count
         }
@@ -1223,7 +1299,7 @@ final class HeliosMetalEngine {
             count += 1
         }
 
-        let orbitColor = SIMD3<Float>(0.68, 0.66, 0.62)
+        let orbitColor = SIMD3<Float>(0.62, 0.68, 0.78)
         let wakeColor = SIMD3<Float>(0.84, 0.80, 0.72)
 
         // Planet orbit rings & trailing wakes
@@ -1235,7 +1311,7 @@ final class HeliosMetalEngine {
                 let a1 = (Double(s + 1) / Double(segs)) * Double.pi * 2.0
                 let p0 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a0)
                 let p1 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a1)
-                append(p0, p1, 0.90, orbitColor, 0.135)
+                append(p0, p1, 0.80, orbitColor, 0.032)
             }
 
             // Graceful fading orbital wake trailing behind each planet
@@ -1248,8 +1324,8 @@ final class HeliosMetalEngine {
                 let a1 = bodyState.longitudeRad - wakeSpan * (1.0 - f1)
                 let p0 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a0)
                 let p1 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a1)
-                let fade = Float(pow(f1, 2.1)) * 0.28
-                append(p0, p1, 1.05, wakeColor, fade, 0.15)
+                let fade = Float(pow(f1, 2.2)) * 0.11
+                append(p0, p1, 0.95, wakeColor, fade, 0.10)
             }
         }
 

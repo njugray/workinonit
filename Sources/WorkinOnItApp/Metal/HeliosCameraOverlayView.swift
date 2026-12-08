@@ -3,16 +3,13 @@ import Foundation
 import WorkinOnItCore
 
 /// Hero-display-only AppKit HUD overlay containing:
-/// 1) Top-left calm headline
-/// 2) Floating edge-aware single-word Agent vessel labels
-/// 3) Bottom-right collapsible frosted-glass camera panel (collapsed by default to `视角` pill)
+/// 1) Floating edge-aware single-word Agent vessel labels
+/// 2) Bottom-right collapsible frosted-glass camera panel (collapsed by default to `视角` pill)
 @MainActor
 final class HeliosCameraOverlayView: NSView {
     private let onUpdateCamera: (((inout HeliosCameraState) -> Void), Bool) -> Void
     private let onResetCamera: () -> Void
     private let currentEffectiveCamera: () -> (zoom: Float, yawDeg: Float, pitchDeg: Float, autoRotate: Bool)
-
-    private let headlineLabel = NSTextField(labelWithString: "")
 
     // Floating Agent labels layer (bottom-left AppKit coordinates)
     private let labelsHostLayer = CALayer()
@@ -42,13 +39,13 @@ final class HeliosCameraOverlayView: NSView {
         self.onUpdateCamera = onUpdateCamera
         self.onResetCamera = onResetCamera
         self.currentEffectiveCamera = currentEffectiveCamera
+        _ = preferences
         super.init(frame: frame)
 
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
         setupLabelsLayer()
-        setupHeadline(preferences: preferences)
         setupCameraPillAndPanel()
         syncFromCamera(force: true)
     }
@@ -70,7 +67,7 @@ final class HeliosCameraOverlayView: NSView {
     }
 
     func updatePreferences(_ preferences: ThemePreferences) {
-        headlineLabel.stringValue = preferences.headlineText
+        _ = preferences
     }
 
     func updateScale(_ scale: CGFloat) {
@@ -187,28 +184,6 @@ final class HeliosCameraOverlayView: NSView {
         }
     }
 
-    private func setupHeadline(preferences: ThemePreferences) {
-        headlineLabel.stringValue = preferences.headlineText
-        headlineLabel.font = NSFont.systemFont(ofSize: 20, weight: .light)
-        headlineLabel.textColor = NSColor(white: 0.95, alpha: 0.64)
-        headlineLabel.maximumNumberOfLines = 2
-        headlineLabel.lineBreakMode = .byWordWrapping
-        headlineLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor(white: 0, alpha: 0.65)
-        shadow.shadowBlurRadius = 10
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        headlineLabel.shadow = shadow
-
-        addSubview(headlineLabel)
-        NSLayoutConstraint.activate([
-            headlineLabel.topAnchor.constraint(equalTo: topAnchor, constant: 34),
-            headlineLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 40),
-            headlineLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 560),
-        ])
-    }
-
     private func configureGlass(_ view: NSVisualEffectView, radius: CGFloat) {
         view.material = .hudWindow
         view.blendingMode = .withinWindow
@@ -238,18 +213,26 @@ final class HeliosCameraOverlayView: NSView {
         panelEffectView.isHidden = true
         panelEffectView.alphaValue = 0.94
 
+        let headerView = NSView()
+        headerView.translatesAutoresizingMaskIntoConstraints = false
+
         let titleLabel = NSTextField(labelWithString: "视角控制")
         titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         titleLabel.textColor = NSColor(white: 0.95, alpha: 0.88)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let collapseBtn = NSButton(title: "收起", target: self, action: #selector(collapsePanel))
         collapseBtn.isBordered = false
+        collapseBtn.alignment = .center
         collapseBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        collapseBtn.contentTintColor = NSColor(white: 0.82, alpha: 0.72)
+        collapseBtn.contentTintColor = NSColor(white: 0.90, alpha: 0.86)
+        collapseBtn.wantsLayer = true
+        collapseBtn.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.12).cgColor
+        collapseBtn.layer?.cornerRadius = 6
+        collapseBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        let header = NSStackView(views: [titleLabel, NSView(), collapseBtn])
-        header.orientation = .horizontal
-        header.alignment = .centerY
+        headerView.addSubview(titleLabel)
+        headerView.addSubview(collapseBtn)
 
         func makeSliderRow(label: String, slider: NSSlider, readout: NSTextField, action: Selector) -> NSStackView {
             let nameLabel = NSTextField(labelWithString: label)
@@ -279,25 +262,34 @@ final class HeliosCameraOverlayView: NSView {
         let yawRow = makeSliderRow(label: "旋转", slider: yawSlider, readout: yawReadout, action: #selector(yawChanged))
         let pitchRow = makeSliderRow(label: "俯仰", slider: pitchSlider, readout: pitchReadout, action: #selector(pitchChanged))
 
+        let footerView = NSView()
+        footerView.translatesAutoresizingMaskIntoConstraints = false
+
         let autoLabel = NSTextField(labelWithString: "自动旋转")
         autoLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
         autoLabel.textColor = NSColor(white: 0.88, alpha: 0.76)
+        autoLabel.translatesAutoresizingMaskIntoConstraints = false
 
         autoRotateSwitch.target = self
         autoRotateSwitch.action = #selector(autoRotateToggled)
         autoRotateSwitch.controlSize = .small
+        autoRotateSwitch.translatesAutoresizingMaskIntoConstraints = false
 
         let resetBtn = NSButton(title: "重置", target: self, action: #selector(resetPressed))
         resetBtn.isBordered = false
+        resetBtn.alignment = .center
         resetBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        resetBtn.contentTintColor = NSColor(calibratedRed: 0.56, green: 0.78, blue: 1.0, alpha: 0.88)
+        resetBtn.contentTintColor = NSColor(calibratedRed: 0.56, green: 0.78, blue: 1.0, alpha: 0.92)
+        resetBtn.wantsLayer = true
+        resetBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.56, green: 0.78, blue: 1.0, alpha: 0.14).cgColor
+        resetBtn.layer?.cornerRadius = 6
+        resetBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        let footer = NSStackView(views: [autoLabel, autoRotateSwitch, NSView(), resetBtn])
-        footer.orientation = .horizontal
-        footer.alignment = .centerY
-        footer.spacing = 6
+        footerView.addSubview(autoLabel)
+        footerView.addSubview(autoRotateSwitch)
+        footerView.addSubview(resetBtn)
 
-        let stack = NSStackView(views: [header, zoomRow, yawRow, pitchRow, footer])
+        let stack = NSStackView(views: [headerView, zoomRow, yawRow, pitchRow, footerView])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -318,16 +310,34 @@ final class HeliosCameraOverlayView: NSView {
             pillEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
             pillEffectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
 
+            panelEffectView.widthAnchor.constraint(equalToConstant: 268),
+            panelEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            panelEffectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+
             stack.topAnchor.constraint(equalTo: panelEffectView.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: panelEffectView.bottomAnchor, constant: -12),
             stack.leadingAnchor.constraint(equalTo: panelEffectView.leadingAnchor, constant: 14),
             stack.trailingAnchor.constraint(equalTo: panelEffectView.trailingAnchor, constant: -14),
 
-            header.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            headerView.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            headerView.heightAnchor.constraint(equalToConstant: 26),
+            titleLabel.leadingAnchor.constraint(equalTo: headerView.leadingAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            collapseBtn.trailingAnchor.constraint(equalTo: headerView.trailingAnchor),
+            collapseBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            collapseBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 50),
+            collapseBtn.heightAnchor.constraint(equalToConstant: 24),
 
-            panelEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
-            panelEffectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            footerView.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            footerView.heightAnchor.constraint(equalToConstant: 26),
+            autoLabel.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
+            autoLabel.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+            autoRotateSwitch.leadingAnchor.constraint(equalTo: autoLabel.trailingAnchor, constant: 8),
+            autoRotateSwitch.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+            resetBtn.trailingAnchor.constraint(equalTo: footerView.trailingAnchor),
+            resetBtn.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+            resetBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            resetBtn.heightAnchor.constraint(equalToConstant: 24),
         ])
     }
 

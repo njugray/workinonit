@@ -48,6 +48,7 @@ final class AnimationRenderer {
             return FallbackBlackSurface(frame: frame)
         }
         engine.updateStatus(latestSnapshot)
+        engine.updatePreferences(preferences)
         let surface = HeliosMetalView(
             frame: frame,
             engine: engine,
@@ -66,6 +67,7 @@ final class AnimationRenderer {
     }
 
     func updatePreferences(_ preferences: ThemePreferences) {
+        engine?.updatePreferences(preferences)
         pruneReleasedSurfaces()
         for box in activeSurfaces.values {
             box.value?.updatePreferences(preferences)

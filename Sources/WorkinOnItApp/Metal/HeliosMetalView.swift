@@ -32,6 +32,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
         self.mtkView = MTKView(frame: CGRect(origin: .zero, size: frame.size), device: engine.device)
 
         super.init(frame: frame)
+        engine.updatePreferences(preferences)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
 
@@ -92,6 +93,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
     }
 
     func updatePreferences(_ preferences: ThemePreferences) {
+        engine.updatePreferences(preferences)
         overlayView?.updatePreferences(preferences)
     }
 
