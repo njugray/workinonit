@@ -39,7 +39,7 @@ struct BloomUniforms {
 @MainActor
 final class HeliosViewRenderTargets {
     static let bloomMipCount = 5
-    static let maxInflightFrames = 3
+    nonisolated static let maxInflightFrames = 3
     static let maxSegments = 4096
     static let maxVessels = 32
 
@@ -579,7 +579,8 @@ final class HeliosMetalEngine {
                 // 1.5 All 8 Planets + Moon (Opaque PBR)
                 let saturnState = planets[PlanetBodyID.saturn.rawValue]
                 let saturnTiltMat = makeTiltMatrix(axialTiltRad: saturnState.axialTiltRad, rollAxisTiltRad: 0.32)
-                let saturnRingWorldNormal = simd_normalize((saturnTiltMat * SIMD4<Float>(0, 1, 0, 0)).xyz)
+                let rawRingN = saturnTiltMat * SIMD4<Float>(0, 1, 0, 0)
+                let saturnRingWorldNormal = simd_normalize(SIMD3<Float>(rawRingN.x, rawRingN.y, rawRingN.z))
 
                 if let pPSO = planetPSO {
                     enc.setRenderPipelineState(pPSO)
