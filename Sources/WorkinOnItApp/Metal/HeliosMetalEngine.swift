@@ -205,7 +205,7 @@ final class HeliosMetalEngine {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
     let sampleCount: Int
-    let isOperational: Bool
+    private(set) var isOperational: Bool = false
 
     // Pipelines
     private var skyboxPSO: MTLRenderPipelineState?
