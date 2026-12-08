@@ -92,14 +92,17 @@ final class SolarSystemEphemerisTests: XCTestCase {
         XCTAssertEqual(ndcFar.z, 1, accuracy: 1e-4)
 
         // World point on the physical boundary between left and hero screens must project to
-        // right edge (+1) of left display AND left edge (-1) of hero display.
+        // right edge (+1) of left display AND left edge (-1) of hero display, AND land at the
+        // exact same unified virtual-desktop Y pixel despite differing display heights (900 vs 1440).
         let seamX = lHero * 2.0
         let seamWorld = SIMD3<Float>(seamX, 0.2, -2.0)
         let seamOnLeft = project(projLeft, seamWorld)
         let seamOnHero = project(projHero, seamWorld)
         XCTAssertEqual(seamOnLeft.x, 1.0, accuracy: 1e-4)
         XCTAssertEqual(seamOnHero.x, -1.0, accuracy: 1e-4)
-        XCTAssertEqual(seamOnLeft.y, seamOnHero.y, accuracy: 1e-4)
+        let leftDesktopY = Float(left.y) + (0.5 - 0.5 * seamOnLeft.y) * Float(left.height)
+        let heroDesktopY = Float(hero.y) + (0.5 - 0.5 * seamOnHero.y) * Float(hero.height)
+        XCTAssertEqual(leftDesktopY, heroDesktopY, accuracy: 1e-3)
     }
 
     func testCameraStateClampingAndAutoRotate() {
