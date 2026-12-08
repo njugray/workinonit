@@ -76,7 +76,8 @@ enum HeliosHeadlineTexture {
         ctx.setShouldAntialias(true)
         ctx.setAllowsAntialiasing(true)
         ctx.setAllowsFontSmoothing(false)
-        ctx.setShouldSubpixelPositioning(true)
+        ctx.setShouldSmoothFonts(false)
+        ctx.setShouldSubpixelPositionFonts(true)
         ctx.setAllowsFontSubpixelPositioning(true)
         ctx.textMatrix = .identity
 
