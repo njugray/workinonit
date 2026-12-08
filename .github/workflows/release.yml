@@ -6,12 +6,18 @@ on:
       - "v*.*.*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release version tag (e.g. v0.3.2)"
-        required: true
+      version:
+        description: "Marketing version override (defaults to APP_VERSION in version.env, e.g. 0.5.0)"
+        required: false
+        default: ""
+        type: string
+      build:
+        description: "Numeric build number override (defaults to github.run_number)"
+        required: false
+        default: ""
         type: string
       publish_release:
-        description: "Publish assets to GitHub Releases (leave unchecked for private test artifact only)"
+        description: "Publish assets to GitHub Releases (leave unchecked for private build-numbered test artifact)"
         required: false
         default: false
         type: boolean
@@ -39,18 +45,44 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           VAR_SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD: ${{ inputs.build }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
           source version.env
           PUBLIC_KEY="${VAR_SPARKLE_PUBLIC_ED_KEY:-${SPARKLE_PUBLIC_ED_KEY:-}}"
 
-          TAG="${{ inputs.tag || github.ref_name }}"
-          if [[ "$TAG" != v* ]]; then
-            echo "::error::Tag must start with 'v' (got: $TAG)"
-            exit 1
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "$TAG" != v* ]]; then
+              echo "::error::Tag must start with 'v' (got: $TAG)"
+              exit 1
+            fi
+            RESOLVED_VERSION="${TAG#v}"
+            RESOLVED_BUILD="$RUN_NUMBER"
+            IS_PUBLIC_RELEASE="true"
+          else
+            RAW_VER="${INPUT_VERSION:-$APP_VERSION}"
+            RESOLVED_VERSION="${RAW_VER#v}"
+            RESOLVED_BUILD="${INPUT_BUILD:-$RUN_NUMBER}"
+            TAG="v${RESOLVED_VERSION}"
+            if [[ "$INPUT_PUBLISH" == "true" ]]; then
+              IS_PUBLIC_RELEASE="true"
+            else
+              IS_PUBLIC_RELEASE="false"
+            fi
           fi
-          APP_VERSION="${TAG#v}"
-          APP_BUILD="$(date -u +%Y%m%d%H%M)"
+
+          if [[ "$IS_PUBLIC_RELEASE" == "true" ]]; then
+            ARCHIVE_NAME="WorkinOnIt-${RESOLVED_VERSION}-macos-arm64.zip"
+            ARTIFACT_NAME="release-${TAG}"
+          else
+            ARCHIVE_NAME="WorkinOnIt-${RESOLVED_VERSION}-b${RESOLVED_BUILD}-macos-arm64.zip"
+            ARTIFACT_NAME="workinonit-${RESOLVED_VERSION}-b${RESOLVED_BUILD}"
+          fi
 
           missing=()
           [[ -z "${DEVELOPER_ID_CERT_BASE64}" ]] && missing+=("secret:DEVELOPER_ID_CERT_BASE64")
@@ -67,10 +99,14 @@ jobs:
             exit 1
           fi
 
+          echo "Resolved release metadata: version=${RESOLVED_VERSION}, build=${RESOLVED_BUILD}, tag=${TAG}, public=${IS_PUBLIC_RELEASE}, archive=${ARCHIVE_NAME}, artifact=${ARTIFACT_NAME}"
           {
             echo "tag=$TAG"
-            echo "version=$APP_VERSION"
-            echo "build=$APP_BUILD"
+            echo "version=$RESOLVED_VERSION"
+            echo "build=$RESOLVED_BUILD"
+            echo "archive_name=$ARCHIVE_NAME"
+            echo "artifact_name=$ARTIFACT_NAME"
+            echo "is_public_release=$IS_PUBLIC_RELEASE"
             echo "sparkle_public_ed_key=$PUBLIC_KEY"
           } >> "$GITHUB_OUTPUT"
 
@@ -145,12 +181,12 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           APP_VERSION: ${{ steps.meta.outputs.version }}
           APP_BUILD: ${{ steps.meta.outputs.build }}
+          ARCHIVE_NAME: ${{ steps.meta.outputs.archive_name }}
         run: |
           set -euo pipefail
           RELEASE_DIR="$PWD/.build/release-assets"
           mkdir -p "$RELEASE_DIR"
 
-          ARCHIVE_NAME="WorkinOnIt-${APP_VERSION}-macos-arm64.zip"
           ARCHIVE_PATH="${RELEASE_DIR}/${ARCHIVE_NAME}"
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$PWD/.build/WorkinOnIt.app" "$ARCHIVE_PATH"
           (cd "$RELEASE_DIR" && shasum -a 256 "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256")
@@ -188,15 +224,15 @@ jobs:
           cat "${RELEASE_DIR}/appcast.xml"
 
       - name: Publish GitHub Release
-        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
+        if: ${{ steps.meta.outputs.is_public_release == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           APP_VERSION: ${{ steps.meta.outputs.version }}
+          ARCHIVE_NAME: ${{ steps.meta.outputs.archive_name }}
         run: |
           set -euo pipefail
           RELEASE_DIR="$PWD/.build/release-assets"
-          ARCHIVE_NAME="WorkinOnIt-${APP_VERSION}-macos-arm64.zip"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
@@ -216,7 +252,7 @@ jobs:
       - name: Upload release artifacts to workflow run
         uses: actions/upload-artifact@v7
         with:
-          name: release-${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.artifact_name }}
           path: .build/release-assets/*
           retention-days: 30
 

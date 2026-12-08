@@ -169,25 +169,24 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
     private let autoUpdates = NSButton(checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
     private let checkNow = NSButton(title: "Check Now", target: nil, action: nil)
     private let message = NSTextField(wrappingLabelWithString: "")
-    private let animationSettings: AnimationSettingsView
+    private let versionDescription: String
 
     init(
         preferences: SaverPreferences,
         startAvailable: Bool,
-        animations: AnimationLibrary,
         updater: AppUpdater?,
+        versionDescription: String,
         displayOptionsProvider: @escaping () -> [DisplayOption] = { [] },
-        onAnimationChanged: (() -> Void)? = nil,
         apply: @escaping (SaverPreferences) -> String?
     ) {
         self.preferences = preferences
         self.updater = updater
+        self.versionDescription = versionDescription
         self.displayOptionsProvider = displayOptionsProvider
         self.apply = apply
-        animationSettings = AnimationSettingsView(library: animations, onChange: onAnimationChanged)
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 408),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 356),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -263,7 +262,11 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         grid.column(at: 1).width = 162
         grid.column(at: 2).width = 104
 
-        let updateRow = NSStackView(views: [autoUpdates, checkNow])
+        let versionLabel = NSTextField(labelWithString: "Helios Metal · \(versionDescription)")
+        versionLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        versionLabel.textColor = .secondaryLabelColor
+
+        let updateRow = NSStackView(views: [autoUpdates, checkNow, NSView(), versionLabel])
         updateRow.orientation = .horizontal
         updateRow.alignment = .centerY
         updateRow.spacing = 12
@@ -274,7 +277,6 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         let bottomDivider = NSBox()
         bottomDivider.boxType = .separator
         let stack = NSStackView(views: [
-            animationSettings,
             displayRow,
             headlineRow,
             topDivider,
@@ -298,12 +300,12 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
             stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18),
             topDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
             bottomDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            updateRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
         return content
     }
 
     override func showWindow(_ sender: Any?) {
-        animationSettings.reload()
         refreshDisplayOptions()
         refresh()
         super.showWindow(sender)

@@ -21,8 +21,8 @@ fi
 [[ -n "$_env_sparkle_feed_url" ]] && SPARKLE_FEED_URL="$_env_sparkle_feed_url"
 [[ -n "$_env_sparkle_public_ed_key" ]] && SPARKLE_PUBLIC_ED_KEY="$_env_sparkle_public_ed_key"
 
-APP_VERSION="${APP_VERSION:-0.3.0}"
-APP_BUILD="${APP_BUILD:-3}"
+APP_VERSION="${APP_VERSION:-0.5.0}"
+APP_BUILD="${APP_BUILD:-1}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.njugray.workinonit}"
 SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://github.com/njugray/workinonit/releases/latest/download/appcast.xml}"
 SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
@@ -41,7 +41,15 @@ xcrun swift build -c release --package-path "$repo_root"
 bin_dir="$(xcrun swift build -c release --show-bin-path --package-path "$repo_root")"
 
 cp "$bin_dir/WorkinOnIt" "$bundle/Contents/MacOS/WorkinOnIt"
-/usr/bin/ditto "$repo_root/Resources/BuiltInAnimations" "$bundle/Contents/Resources/BuiltInAnimations"
+
+# Precompile Metal shader library + retain .metal source fallback + bundle 2K textures
+xcrun -sdk macosx metal -c -O2 -mmacosx-version-min=14.0 \
+    "$repo_root/Sources/WorkinOnItApp/Metal/HeliosShaders.metal" \
+    -o "$build_dir/HeliosShaders.air"
+xcrun -sdk macosx metallib "$build_dir/HeliosShaders.air" \
+    -o "$bundle/Contents/Resources/HeliosShaders.metallib"
+cp "$repo_root/Sources/WorkinOnItApp/Metal/HeliosShaders.metal" "$bundle/Contents/Resources/HeliosShaders.metal"
+/usr/bin/ditto "$repo_root/Resources/HeliosTextures" "$bundle/Contents/Resources/HeliosTextures"
 
 # Locate and embed Sparkle.framework while preserving symlinks
 sparkle_framework=""

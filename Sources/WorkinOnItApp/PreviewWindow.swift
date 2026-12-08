@@ -1,8 +1,8 @@
 import AppKit
 import WorkinOnItCore
 
-/// Non-fullscreen developer preview window rendering the selected animation package through the exact
-/// same WebKit sandbox and `window.workinOnIt` bridge used in fullscreen mode.
+/// Non-fullscreen developer preview window rendering Helios through the exact same
+/// shared Metal engine used in fullscreen mode.
 @MainActor
 final class PreviewWindow: NSWindowController, NSWindowDelegate {
     private enum SourceMode: Equatable {
@@ -10,7 +10,6 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
         case simulated(PreviewScenario)
     }
 
-    private let library: AnimationLibrary
     private let previewRenderer = AnimationRenderer()
     private let topologyProvider: () -> DisplayTopology
     private let preferencesProvider: () -> ThemePreferences
@@ -29,12 +28,10 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
     private var syntheticRevision: UInt64 = 10_000
 
     init(
-        library: AnimationLibrary,
         initialSnapshot: AgentStatusSnapshot,
         topologyProvider: @escaping () -> DisplayTopology,
         preferencesProvider: @escaping () -> ThemePreferences = { .default }
     ) {
-        self.library = library
         self.liveSnapshot = initialSnapshot
         self.topologyProvider = topologyProvider
         self.preferencesProvider = preferencesProvider
@@ -46,7 +43,7 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
             defer: false
         )
         window.minSize = NSSize(width: 560, height: 380)
-        window.title = "workin’ on it — Developer Preview"
+        window.title = "workin’ on it — Preview (Helios Metal)"
         window.isReleasedWhenClosed = false
 
         super.init(window: window)
@@ -78,9 +75,9 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
         refreshDisplays(reloadStage: true)
     }
 
-    func reloadAnimationIfVisible() {
+    func handlePreferencesChanged() {
         guard window?.isVisible == true else { return }
-        refreshDisplays(reloadStage: true)
+        surface?.updatePreferences(preferencesProvider())
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -269,22 +266,21 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
 
     private func reloadStage() {
         tearDownStage()
-        guard let package = library.selected else { return }
+        guard !currentTopology.items.isEmpty else { return }
         let screenGeometry = currentTopology.items[min(selectedDisplayIndex, currentTopology.items.count - 1)]
 
         let newSurface = previewRenderer.makeSurface(
             frame: stageContainer.bounds,
             screen: screenGeometry,
             displays: currentTopology,
-            preferences: preferencesProvider(),
-            package: package
+            preferences: preferencesProvider()
         )
         let view = newSurface.view
         view.frame = stageContainer.bounds
         view.autoresizingMask = [.width, .height]
         stageContainer.addSubview(view)
         surface = newSurface
-        window?.title = "workin’ on it — Preview: \(package.name)"
+        window?.title = "workin’ on it — Preview (Helios Metal)"
         updateDiagnostics()
     }
 

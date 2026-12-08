@@ -30,13 +30,17 @@ let package = Package(
                 "WorkinOnItCore",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
+            exclude: [
+                "Metal/HeliosShaders.metal",
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreServices"),
                 .linkedFramework("IOKit"),
-                .linkedFramework("UniformTypeIdentifiers"),
-                .linkedFramework("WebKit"),
+                .linkedFramework("Metal"),
+                .linkedFramework("MetalKit"),
+                .linkedFramework("QuartzCore"),
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
         ),

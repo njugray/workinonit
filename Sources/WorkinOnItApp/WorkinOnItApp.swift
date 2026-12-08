@@ -11,7 +11,6 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var toggleMenuItem: NSMenuItem?
     private var updateMenuItem: NSMenuItem?
     private var preferences = SaverPreferences.load()
-    private let animations = AnimationLibrary()
     private let renderer = AnimationRenderer()
     private var agentMonitor: PassiveAgentMonitor?
     private var latestSnapshot: AgentStatusSnapshot = .empty()
@@ -32,8 +31,14 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var previousApplication: NSRunningApplication?
     private var covers: [(window: CoverWindow, surface: any AnimationSurface)] = []
     private var activeTopology: DisplayTopology?
-    private var currentAnimation: AnimationPackage?
     private var isShowing = false
+
+    private static var versionDisplayString: String {
+        let info = Bundle.main.infoDictionary
+        let ver = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String ?? "0"
+        return "v\(ver) (b\(build))"
+    }
 
     static func main() {
         let app = NSApplication.shared
@@ -86,6 +91,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         let checkUpdates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         checkUpdates.target = self
         menu.addItem(checkUpdates)
+
+        let versionItem = NSMenuItem(title: "Helios Metal · \(Self.versionDisplayString)", action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
+        menu.addItem(versionItem)
 
         menu.addItem(.separator())
 
@@ -198,12 +207,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             settingsWindow = SaverSettingsWindow(
                 preferences: preferences,
                 startAvailable: hotKey != nil,
-                animations: animations,
                 updater: updater,
-                displayOptionsProvider: { Self.displayOptions(for: NSScreen.screens) },
-                onAnimationChanged: { [weak self] in
-                    self?.previewWindow?.reloadAnimationIfVisible()
-                }
+                versionDescription: Self.versionDisplayString,
+                displayOptionsProvider: { Self.displayOptions(for: NSScreen.screens) }
             ) { [weak self] candidate in
                 self?.applyPreferences(candidate)
             }
@@ -215,7 +221,6 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     @objc private func showPreviewWindow() {
         if previewWindow == nil {
             previewWindow = PreviewWindow(
-                library: animations,
                 initialSnapshot: latestSnapshot,
                 topologyProvider: { [weak self] in
                     Self.currentDisplayTopology(
@@ -248,17 +253,19 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         } else if hotKey == nil, hotKeyHandler != nil {
             hotKey = registerStartShortcut(candidate.start)
         }
-        let presentationChanged =
-            candidate.preferredHeroDisplayID != preferences.preferredHeroDisplayID
-            || candidate.customHeadline != preferences.customHeadline
+        let heroChanged = candidate.preferredHeroDisplayID != preferences.preferredHeroDisplayID
+        let headlineChanged = candidate.customHeadline != preferences.customHeadline
         preferences = candidate
         preferences.save()
         updateMenu()
-        if presentationChanged {
+        if heroChanged {
             previewWindow?.handleScreensChanged()
-            if isShowing, let currentAnimation {
-                showCovers(on: NSScreen.screens, package: currentAnimation)
+            if isShowing {
+                showCovers(on: NSScreen.screens)
             }
+        } else if headlineChanged {
+            renderer.updatePreferences(preferences.themePreferences)
+            previewWindow?.handlePreferencesChanged()
         }
         return nil
     }
@@ -291,8 +298,8 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         }
         updateMenuItem?.isEnabled = updater?.isConfigured ?? false
         statusItem?.button?.toolTip = usable
-            ? "workin’ on it · \(preferences.start.title)"
-            : "workin’ on it · Start shortcut unavailable"
+            ? "workin’ on it \(Self.versionDisplayString) · \(preferences.start.title)"
+            : "workin’ on it \(Self.versionDisplayString) · Start shortcut unavailable"
     }
 
     @objc private func toggleCover() {
@@ -301,7 +308,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             return
         }
         let screens = NSScreen.screens
-        guard !screens.isEmpty, let package = animations.selected, holdDisplayAwake() else {
+        guard !screens.isEmpty, holdDisplayAwake() else {
             NSSound.beep()
             return
         }
@@ -309,13 +316,12 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             previousApplication = front
         }
         isShowing = true
-        currentAnimation = package
         appNapActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "workin’ on it screensaver is active"
         )
         updateMenu()
-        showCovers(on: screens, package: package)
+        showCovers(on: screens)
         hideCursorIfNeeded()
         NSApp.activate()
     }
@@ -380,7 +386,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         )
     }
 
-    private func showCovers(on screens: [NSScreen], package: AnimationPackage) {
+    private func showCovers(on screens: [NSScreen]) {
         let oldCovers = covers
         let topology = Self.currentDisplayTopology(
             for: screens,
@@ -407,14 +413,18 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                 frame: CGRect(origin: .zero, size: screen.frame.size),
                 screen: geometry,
                 displays: topology,
-                preferences: themePrefs,
-                package: package
+                preferences: themePrefs
             )
             cover.contentView = surface.view
             cover.orderFrontRegardless()
             return (cover, surface)
         }
-        covers.first?.window.makeKeyAndOrderFront(nil)
+        let heroIdx = max(0, min(topology.heroIndex, covers.count - 1))
+        if covers.indices.contains(heroIdx) {
+            covers[heroIdx].window.makeKeyAndOrderFront(nil)
+        } else {
+            covers.first?.window.makeKeyAndOrderFront(nil)
+        }
         for old in oldCovers {
             old.surface.invalidate()
             old.window.close()
@@ -440,7 +450,6 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         cursorHideTask?.cancel()
         cursorHideTask = nil
         activeTopology = nil
-        currentAnimation = nil
         pendingExitKey = nil
         let previous = previousApplication
         previousApplication = nil
@@ -470,7 +479,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     @objc private func screensChanged() {
         settingsWindow?.refreshDisplayOptions()
         previewWindow?.handleScreensChanged()
-        guard isShowing, let currentAnimation else { return }
+        guard isShowing else { return }
         let screens = NSScreen.screens
         if screens.isEmpty {
             dismiss(restoreFocus: true)
@@ -481,9 +490,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             preferredHeroDisplayID: preferences.preferredHeroDisplayID
         )
         // macOS can emit spurious screen parameter notifications shortly after entering fullscreen;
-        // avoid tearing down and reloading live WebViews when display geometry is unchanged.
+        // avoid tearing down live Metal views when display geometry is unchanged.
         guard updatedTopology != activeTopology else { return }
-        showCovers(on: screens, package: currentAnimation)
+        showCovers(on: screens)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
