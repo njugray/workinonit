@@ -12,6 +12,7 @@ protocol AnimationSurface: AnyObject {
 @MainActor
 final class AnimationRenderer {
     private static let throttleInterval: Duration = .milliseconds(200)
+    private static let themeStateKeyPrefix = "themeState."
     private static let rules = """
     [
       {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
@@ -34,6 +35,7 @@ final class AnimationRenderer {
     private var lastBroadcastBytes: Data?
     private var pendingThrottleTask: Task<Void, Never>?
     private var activeViews: [ObjectIdentifier: WeakView] = [:]
+    private var themeStates: [String: String] = [:]
 
     private let resourceRules = Task { @MainActor in
         guard let compiled = try await WKContentRuleListStore.default().compileContentRuleList(
@@ -53,6 +55,7 @@ final class AnimationRenderer {
         preferences: ThemePreferences = .default,
         package: AnimationPackage
     ) -> any AnimationSurface {
+        let packageID = package.id
         let view = AnimationView(
             frame: frame,
             screen: screen,
@@ -62,6 +65,10 @@ final class AnimationRenderer {
             hostVersion: hostVersion,
             resourceRules: resourceRules,
             currentPayloadProvider: { [weak self] in self?.latestPayload ?? .empty() },
+            currentThemeStateProvider: { [weak self] in self?.storedThemeState(for: packageID) },
+            onThemeStateUpdate: { [weak self] senderID, json in
+                self?.handleThemeStateUpdate(json, for: packageID, from: senderID)
+            },
             onInvalidate: { [weak self] id in self?.activeViews.removeValue(forKey: id) }
         )
         activeViews[ObjectIdentifier(view)] = WeakView(view)
@@ -106,6 +113,29 @@ final class AnimationRenderer {
         views.forEach { $0.invalidate() }
     }
 
+    private func storedThemeState(for packageID: String) -> String? {
+        if let cached = themeStates[packageID] {
+            return cached
+        }
+        if let saved = UserDefaults.standard.string(forKey: Self.themeStateKeyPrefix + packageID),
+           !saved.isEmpty {
+            themeStates[packageID] = saved
+            return saved
+        }
+        return nil
+    }
+
+    private func handleThemeStateUpdate(_ json: String, for packageID: String, from senderID: ObjectIdentifier) {
+        guard json.utf8.count <= 8192 else { return }
+        themeStates[packageID] = json
+        UserDefaults.standard.set(json, forKey: Self.themeStateKeyPrefix + packageID)
+        pruneReleasedViews()
+        for (id, box) in activeViews where id != senderID {
+            guard let target = box.value, target.packageID == packageID else { continue }
+            target.enqueueThemeState(json)
+        }
+    }
+
     private func broadcastNow(_ payload: EncodedStatusPayload, at instant: ContinuousClock.Instant) {
         pruneReleasedViews()
         guard !activeViews.isEmpty else { return }
@@ -123,6 +153,24 @@ final class AnimationRenderer {
 }
 
 @MainActor
+private final class WeakThemeStateHandler: NSObject, WKScriptMessageHandler {
+    weak var owner: AnimationView?
+
+    init(owner: AnimationView) {
+        self.owner = owner
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == AnimationBridgeScript.themeStateMessageName,
+              let dict = message.body as? [String: Any],
+              let token = dict["token"] as? String,
+              let json = dict["json"] as? String
+        else { return }
+        owner?.receiveThemeStateMessage(token: token, json: json)
+    }
+}
+
+@MainActor
 private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegate {
     private enum LoadState {
         case preparing
@@ -133,6 +181,7 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
     }
 
     var view: NSView { self }
+    var packageID: String { package.id }
 
     private let screen: DisplayGeometry
     private let displays: DisplayTopology
@@ -140,6 +189,8 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
     private let package: AnimationPackage
     private let hostVersion: String
     private let currentPayloadProvider: () -> EncodedStatusPayload
+    private let currentThemeStateProvider: () -> String?
+    private let onThemeStateUpdate: (ObjectIdentifier, String) -> Void
     private let onInvalidate: (ObjectIdentifier) -> Void
 
     private var webView: WKWebView?
@@ -147,9 +198,12 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
     private var state: LoadState = .preparing
     private var loadTask: Task<Void, Never>?
     private var pushTask: Task<Void, Never>?
+    private var themeStatePushTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
     private var isPushing = false
+    private var isPushingThemeState = false
     private var queuedPayload: EncodedStatusPayload?
+    private var queuedThemeState: String?
     private var crashTimestamps: [ContinuousClock.Instant] = []
     private var errorLabel: NSTextField?
 
@@ -162,6 +216,8 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         hostVersion: String,
         resourceRules: Task<WKContentRuleList, any Error>,
         currentPayloadProvider: @escaping () -> EncodedStatusPayload,
+        currentThemeStateProvider: @escaping () -> String?,
+        onThemeStateUpdate: @escaping (ObjectIdentifier, String) -> Void,
         onInvalidate: @escaping (ObjectIdentifier) -> Void
     ) {
         self.screen = screen
@@ -170,6 +226,8 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         self.package = package
         self.hostVersion = hostVersion
         self.currentPayloadProvider = currentPayloadProvider
+        self.currentThemeStateProvider = currentThemeStateProvider
+        self.onThemeStateUpdate = onThemeStateUpdate
         self.onInvalidate = onInvalidate
         super.init(frame: frame)
         wantsLayer = true
@@ -189,10 +247,6 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
 
     required init?(coder: NSCoder) { nil }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        super.hitTest(point) == nil ? nil : self
-    }
-
     private func load(rules: WKContentRuleList) {
         guard case .preparing = state else { return }
         let initial = currentPayloadProvider()
@@ -203,6 +257,10 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.userContentController.add(rules)
+        configuration.userContentController.add(
+            WeakThemeStateHandler(owner: self),
+            name: AnimationBridgeScript.themeStateMessageName
+        )
         configuration.userContentController.addUserScript(makeBootstrapScript(initial: initial))
         configuration.setURLSchemeHandler(AnimationResources(package: package), forURLScheme: AnimationResources.scheme)
 
@@ -226,11 +284,30 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
                 displays: displays,
                 preferences: preferences,
                 initialPayload: initial,
-                bridgeToken: bridgeToken
+                bridgeToken: bridgeToken,
+                initialThemeStateJSON: currentThemeStateProvider()
             ),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
+    }
+
+    func receiveThemeStateMessage(token: String, json: String) {
+        guard token == bridgeToken else { return }
+        if case .tornDown = state { return }
+        onThemeStateUpdate(ObjectIdentifier(self), json)
+    }
+
+    func enqueueThemeState(_ json: String) {
+        switch state {
+        case .preparing, .loading:
+            queuedThemeState = json
+        case .ready:
+            queuedThemeState = json
+            drainThemeStateQueueIfIdle()
+        case .failed, .tornDown:
+            break
+        }
     }
 
     func enqueueStatus(_ payload: EncodedStatusPayload) {
@@ -264,6 +341,9 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
             drainQueueIfIdle()
         } else {
             queuedPayload = nil
+        }
+        if queuedThemeState != nil {
+            drainThemeStateQueueIfIdle()
         }
     }
 
@@ -299,7 +379,10 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
 
         pushTask?.cancel()
         pushTask = nil
+        themeStatePushTask?.cancel()
+        themeStatePushTask = nil
         isPushing = false
+        isPushingThemeState = false
         webView.isHidden = true
         state = .preparing
 
@@ -342,21 +425,52 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         }
     }
 
+    private func drainThemeStateQueueIfIdle() {
+        guard !isPushingThemeState, let webView, let json = queuedThemeState else { return }
+        guard case .ready = state else { return }
+        queuedThemeState = nil
+        isPushingThemeState = true
+
+        let token = bridgeToken
+        themeStatePushTask = Task { [weak self] in
+            defer { self?.isPushingThemeState = false }
+            do {
+                _ = try await webView.callAsyncJavaScript(
+                    AnimationBridgeScript.pushThemeStateBody,
+                    arguments: ["token": token, "json": json],
+                    in: nil,
+                    in: .page
+                )
+                guard let self, case .ready = self.state else { return }
+                self.drainThemeStateQueueIfIdle()
+            } catch {
+                // Ignore transient JS push errors; next state change will sync.
+            }
+        }
+    }
+
     func invalidate() {
         if case .tornDown = state { return }
         state = .tornDown
         onInvalidate(ObjectIdentifier(self))
         loadTask?.cancel()
         pushTask?.cancel()
+        themeStatePushTask?.cancel()
         recoveryTask?.cancel()
         loadTask = nil
         pushTask = nil
+        themeStatePushTask = nil
         recoveryTask = nil
         queuedPayload = nil
+        queuedThemeState = nil
         isPushing = false
+        isPushingThemeState = false
         if let webView {
             webView.navigationDelegate = nil
             webView.stopLoading()
+            webView.configuration.userContentController.removeScriptMessageHandler(
+                forName: AnimationBridgeScript.themeStateMessageName
+            )
             webView.configuration.userContentController.removeAllUserScripts()
             webView.configuration.userContentController.removeAllContentRuleLists()
             webView.removeFromSuperview()

@@ -3,6 +3,8 @@ import WorkinOnItCore
 
 enum AnimationBridgeScript {
     static let receiverProperty = "__workinOnItReceive"
+    static let themeStateReceiverProperty = "__workinOnItReceiveThemeState"
+    static let themeStateMessageName = "workinOnItThemeState"
 
     /// Encodes any UTF-8 string into a safe JS string literal (immune to U+2028/U+2029 and </script>).
     static func jsStringLiteral(_ value: String) -> String {
@@ -20,7 +22,8 @@ enum AnimationBridgeScript {
         displays: DisplayTopology,
         preferences: ThemePreferences = .default,
         initialPayload: EncodedStatusPayload,
-        bridgeToken: String
+        bridgeToken: String,
+        initialThemeStateJSON: String? = nil
     ) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -30,6 +33,7 @@ enum AnimationBridgeScript {
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let preferencesJSON = (try? encoder.encode(preferences))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let themeStateLiteral = initialThemeStateJSON.map(jsStringLiteral) ?? "null"
 
         return """
         (() => {
@@ -39,6 +43,8 @@ enum AnimationBridgeScript {
           const TOKEN = \(jsStringLiteral(bridgeToken));
           const HOST_VERSION = \(jsStringLiteral(hostVersion));
           const EVENT_NAME = "workinonit:status";
+          const THEME_STATE_EVENT = "workinonit:themestate";
+          const THEME_STATE_HANDLER = \(jsStringLiteral(themeStateMessageName));
 
           function deepFreeze(value) {
             if (value === null || typeof value !== "object") return value;
@@ -61,6 +67,13 @@ enum AnimationBridgeScript {
           let lastRevision = typeof currentStatus.revision === "number" ? currentStatus.revision : -1;
           const listeners = new Set();
 
+          const initialThemeStateRaw = \(themeStateLiteral);
+          let currentThemeState = null;
+          if (typeof initialThemeStateRaw === "string" && initialThemeStateRaw.length > 0) {
+            try { currentThemeState = parseFrozen(initialThemeStateRaw); } catch (_) {}
+          }
+          const themeStateListeners = new Set();
+
           function notifyAll(snapshot) {
             const snapshotListeners = Array.from(listeners);
             for (let i = 0; i < snapshotListeners.length; i++) {
@@ -70,6 +83,18 @@ enum AnimationBridgeScript {
             }
             try {
               window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: snapshot }));
+            } catch (_) {}
+          }
+
+          function notifyThemeState(state) {
+            const snapshotListeners = Array.from(themeStateListeners);
+            for (let i = 0; i < snapshotListeners.length; i++) {
+              try {
+                snapshotListeners[i](state);
+              } catch (_) {}
+            }
+            try {
+              window.dispatchEvent(new CustomEvent(THEME_STATE_EVENT, { detail: state }));
             } catch (_) {}
           }
 
@@ -84,8 +109,26 @@ enum AnimationBridgeScript {
             return true;
           });
 
+          const receiveThemeState = Object.freeze(function(token, jsonText) {
+            if (token !== TOKEN || typeof jsonText !== "string") return false;
+            try {
+              currentThemeState = parseFrozen(jsonText);
+              notifyThemeState(currentThemeState);
+              return true;
+            } catch (_) {
+              return false;
+            }
+          });
+
           Object.defineProperty(window, \(jsStringLiteral(receiverProperty)), {
             value: receive,
+            writable: false,
+            configurable: false,
+            enumerable: false
+          });
+
+          Object.defineProperty(window, \(jsStringLiteral(themeStateReceiverProperty)), {
+            value: receiveThemeState,
             writable: false,
             configurable: false,
             enumerable: false
@@ -116,6 +159,43 @@ enum AnimationBridgeScript {
                 active = false;
                 listeners.delete(listener);
               };
+            },
+            getThemeState() {
+              return currentThemeState;
+            },
+            setThemeState(nextState) {
+              if (nextState === null || typeof nextState !== "object") return false;
+              let serialized = "";
+              try {
+                serialized = JSON.stringify(nextState);
+                if (serialized.length > 8192) return false;
+                currentThemeState = parseFrozen(serialized);
+              } catch (_) {
+                return false;
+              }
+              try {
+                const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[THEME_STATE_HANDLER];
+                if (handler && typeof handler.postMessage === "function") {
+                  handler.postMessage({ token: TOKEN, json: serialized });
+                }
+              } catch (_) {}
+              return true;
+            },
+            subscribeThemeState(listener, options) {
+              if (typeof listener !== "function") {
+                throw new TypeError("workinOnIt.subscribeThemeState expects a function");
+              }
+              themeStateListeners.add(listener);
+              const immediate = !options || options.immediate !== false;
+              if (immediate && currentThemeState !== null) {
+                try { listener(currentThemeState); } catch (_) {}
+              }
+              let active = true;
+              return function unsubscribe() {
+                if (!active) return;
+                active = false;
+                themeStateListeners.delete(listener);
+              };
             }
           });
 
@@ -130,4 +210,5 @@ enum AnimationBridgeScript {
     }
 
     static let pushBody = "return window[\"\(receiverProperty)\"]?.(token, json) ?? false;"
+    static let pushThemeStateBody = "return window[\"\(themeStateReceiverProperty)\"]?.(token, json) ?? false;"
 }

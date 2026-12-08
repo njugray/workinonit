@@ -11,6 +11,10 @@
       height: 100%;
       overflow: hidden;
       background: #020306;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
     }
     canvas {
       position: fixed;
@@ -20,12 +24,248 @@
       display: block;
     }
     #gl { z-index: 1; }
-    #hud { z-index: 2; pointer-events: none; }
+    #hud { z-index: 2; }
+
+    /* Hero-only bottom-right translucent camera toggle & collapsible glass panel */
+    #camOverlay {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 10;
+      display: none;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 10px;
+      pointer-events: none;
+    }
+    #camOverlay.is-hero {
+      display: flex;
+    }
+    #camPanel {
+      display: none;
+      pointer-events: auto;
+      width: 248px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: rgba(10, 13, 22, 0.76);
+      -webkit-backdrop-filter: blur(18px);
+      backdrop-filter: blur(18px);
+      color: rgba(238, 232, 222, 0.92);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+      font-size: 12px;
+    }
+    #camPanel.is-open {
+      display: block;
+    }
+    .cam-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    }
+    .cam-title {
+      font-weight: 500;
+      letter-spacing: 0.03em;
+      color: rgba(244, 238, 228, 0.92);
+    }
+    .cam-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .cam-ghost-btn {
+      background: none;
+      border: none;
+      color: rgba(255, 255, 255, 0.54);
+      font-size: 11px;
+      cursor: pointer;
+      padding: 2px 4px;
+      transition: color 150ms ease;
+    }
+    .cam-ghost-btn:hover {
+      color: rgba(255, 255, 255, 0.96);
+    }
+    .cam-close-btn {
+      font-size: 16px;
+      line-height: 1;
+    }
+    .cam-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .cam-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .cam-label {
+      width: 30px;
+      flex-shrink: 0;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.62);
+    }
+    .cam-range {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+      outline: none;
+      cursor: pointer;
+    }
+    .cam-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: rgba(246, 238, 226, 0.95);
+      border: 1px solid rgba(0, 0, 0, 0.35);
+      cursor: pointer;
+    }
+    .cam-val {
+      width: 38px;
+      flex-shrink: 0;
+      text-align: right;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.80);
+    }
+    .cam-auto-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.10);
+    }
+    .cam-auto-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .cam-auto-title {
+      font-size: 12px;
+      color: rgba(242, 236, 226, 0.92);
+    }
+    .cam-auto-sub {
+      font-size: 10px;
+      color: rgba(255, 255, 255, 0.45);
+    }
+    .cam-switch {
+      position: relative;
+      width: 34px;
+      height: 18px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      transition: background 180ms ease, border-color 180ms ease;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .cam-switch[data-on="true"] {
+      background: rgba(232, 188, 114, 0.72);
+      border-color: rgba(246, 214, 148, 0.65);
+    }
+    .cam-switch-knob {
+      position: absolute;
+      top: 1px;
+      left: 1px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: rgba(250, 246, 240, 0.96);
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .cam-switch[data-on="true"] .cam-switch-knob {
+      transform: translateX(16px);
+    }
+    #camToggleBtn {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: rgba(13, 17, 27, 0.38);
+      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(12px);
+      color: rgba(236, 230, 218, 0.48);
+      font-size: 11px;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      transition: opacity 180ms ease, background 180ms ease, color 180ms ease, border-color 180ms ease;
+    }
+    #camToggleBtn:hover,
+    #camToggleBtn.is-active {
+      background: rgba(20, 26, 40, 0.78);
+      border-color: rgba(255, 255, 255, 0.22);
+      color: rgba(246, 241, 232, 0.94);
+    }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
   <canvas id="hud"></canvas>
+
+  <!-- Hero Display Bottom-Right Translucent Collapsible Camera Control -->
+  <div id="camOverlay">
+    <div id="camPanel">
+      <div class="cam-head">
+        <span class="cam-title">镜头视角</span>
+        <div class="cam-head-actions">
+          <button id="resetCamBtn" type="button" class="cam-ghost-btn">重置</button>
+          <button id="closeCamBtn" type="button" class="cam-ghost-btn cam-close-btn" title="收起">×</button>
+        </div>
+      </div>
+
+      <div class="cam-rows">
+        <label class="cam-row">
+          <span class="cam-label">远近</span>
+          <input id="zoomRange" type="range" min="0.45" max="2.10" step="0.01" value="1.00" class="cam-range" />
+          <span id="zoomVal" class="cam-val">1.00×</span>
+        </label>
+
+        <label class="cam-row">
+          <span class="cam-label">旋转</span>
+          <input id="yawRange" type="range" min="-180" max="180" step="1" value="0" class="cam-range" />
+          <span id="yawVal" class="cam-val">0°</span>
+        </label>
+
+        <label class="cam-row">
+          <span class="cam-label">俯仰</span>
+          <input id="pitchRange" type="range" min="6" max="88" step="1" value="24" class="cam-range" />
+          <span id="pitchVal" class="cam-val">24°</span>
+        </label>
+      </div>
+
+      <div class="cam-auto-row">
+        <div class="cam-auto-text">
+          <span class="cam-auto-title">自动旋转</span>
+          <span class="cam-auto-sub">低速缓移视角</span>
+        </div>
+        <button id="autoRotSwitch" type="button" role="switch" aria-checked="false" data-on="false" class="cam-switch">
+          <span class="cam-switch-knob"></span>
+        </button>
+      </div>
+    </div>
+
+    <button id="camToggleBtn" type="button" title="展开/收起视角控制">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+        <circle cx="8" cy="8" r="5.5" opacity="0.85"></circle>
+        <ellipse cx="8" cy="8" rx="5.5" ry="2.2" transform="rotate(-22 8 8)" opacity="0.7"></ellipse>
+        <circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"></circle>
+      </svg>
+      <span>视角</span>
+    </button>
+  </div>
+
   <script>
   (() => {
     "use strict";
@@ -33,6 +273,20 @@
     const DEFAULT_HEADLINE = "My agents are still workin’ on it.";
     const FOCAL = 6.0;
     const ECLIPTIC_ROLL_Z = -0.15;
+    const DEG = Math.PI / 180;
+    const AUTO_YAW_DEG_PER_SEC = 1.6; // ~3.75 min per serene 360° camera orbit
+
+    // Approved 暗夜低亮 calibration + 浅显轨道
+    const TONE = {
+      exposure: 0.68,
+      sunGain: 0.72,
+      coronaGain: 0.48,
+      coronaDecay: 1.32,
+      bgGain: 0.58,
+      beltGain: 0.68,
+      headlineAlpha: 0.64,
+      orbitAlpha: 0.135
+    };
 
     const TOOL_PALETTE = {
       claude: [238, 152, 108],
@@ -59,25 +313,23 @@
       copilot: "Copilot"
     };
 
-    // Single-screen cozy orbits vs Multi-display expanded outer spacing — serene meditative orbital speeds
+    // NASA JPL Standish J2000.0 Mean Orbital Elements (offline, 1800-2050, < 0.5° heliocentric accuracy)
     const PLANET_SPECS = [
-      { key: "mercury", orbit1: 0.20, orbitM: 0.22, r: 0.0115, speed: 0.0095, spin: 0.035, phase: 0.85, fallback: "#9e968c" },
-      { key: "venus",   orbit1: 0.28, orbitM: 0.32, r: 0.0165, speed: 0.0068, spin: -0.022, phase: 3.45, fallback: "#d9b88c" },
-      { key: "earth",   orbit1: 0.37, orbitM: 0.42, r: 0.0225, speed: 0.0048, spin: 0.075, phase: 2.62, fallback: "#4c88c4" },
-      { key: "mars",    orbit1: 0.47, orbitM: 0.54, r: 0.0155, speed: 0.0036, spin: 0.062, phase: 0.35, fallback: "#c46b46" },
-      // Asteroid belt sits between Mars & Jupiter (single: 0.585, multi: 0.70)
-      { key: "jupiter", orbit1: 0.70, orbitM: 1.04, r: 0.0460, speed: 0.0021, spin: 0.105, phase: 0.08, fallback: "#cfa47a" },
-      { key: "saturn",  orbit1: 0.94, orbitM: 1.44, r: 0.0380, speed: 0.0015, spin: 0.085, phase: 4.98, fallback: "#dbc497" },
-      { key: "uranus",  orbit1: 1.14, orbitM: 1.72, r: 0.0255, speed: 0.0010, spin: 0.055, phase: 5.72, fallback: "#8fd0d8" },
-      { key: "neptune", orbit1: 1.32, orbitM: 2.04, r: 0.0245, speed: 0.00075, spin: 0.060, phase: 4.68, fallback: "#4c78c8" }
+      { key: "mercury", orbit1: 0.20, orbitM: 0.22, r: 0.0115, spin: 0.035, fallback: "#9e968c", L0: 252.2509, n: 4.09233445, e: 0.20563, wbar:  77.4561 },
+      { key: "venus",   orbit1: 0.28, orbitM: 0.32, r: 0.0165, spin: -0.022, fallback: "#d9b88c", L0: 181.9798, n: 1.60213034, e: 0.00677, wbar: 131.5637 },
+      { key: "earth",   orbit1: 0.37, orbitM: 0.42, r: 0.0225, spin: 0.075, fallback: "#4c88c4", L0: 100.4664, n: 0.98560911, e: 0.01671, wbar: 102.9373 },
+      { key: "mars",    orbit1: 0.47, orbitM: 0.54, r: 0.0155, spin: 0.062, fallback: "#c46b46", L0: 355.4330, n: 0.52403295, e: 0.09340, wbar: 336.0602 },
+      { key: "jupiter", orbit1: 0.70, orbitM: 1.04, r: 0.0460, spin: 0.105, fallback: "#cfa47a", L0:  34.3515, n: 0.08309121, e: 0.04849, wbar:  14.3312 },
+      { key: "saturn",  orbit1: 0.94, orbitM: 1.44, r: 0.0380, spin: 0.085, fallback: "#dbc497", L0:  50.0774, n: 0.03345965, e: 0.05555, wbar:  93.0572 },
+      { key: "uranus",  orbit1: 1.14, orbitM: 1.72, r: 0.0255, spin: 0.055, fallback: "#8fd0d8", L0: 314.0550, n: 0.01173129, e: 0.04630, wbar: 173.0052 },
+      { key: "neptune", orbit1: 1.32, orbitM: 2.04, r: 0.0245, spin: 0.060, fallback: "#4c78c8", L0: 304.3487, n: 0.00598103, e: 0.00899, wbar:  48.1202 }
     ];
 
-    // Inner-planet Interstellar Mining home slots (stays cleanly within App Primary Display sweep)
     const MINING_SLOTS = [
-      { homePlanetIdx: 2, beltAngleOffset: 0.38,  cycleOffset: 0.05 }, // Earth <-> Asteroid Belt
-      { homePlanetIdx: 3, beltAngleOffset: -0.32, cycleOffset: 0.42 }, // Mars  <-> Asteroid Belt
-      { homePlanetIdx: 1, beltAngleOffset: 0.52,  cycleOffset: 0.58 }, // Venus <-> Asteroid Belt
-      { homePlanetIdx: 0, beltAngleOffset: -0.46, cycleOffset: 0.27 }  // Mercury <-> Asteroid Belt
+      { homePlanetIdx: 2, beltAngleOffset: 0.38,  cycleOffset: 0.05 }, // Earth
+      { homePlanetIdx: 3, beltAngleOffset: -0.32, cycleOffset: 0.42 }, // Mars
+      { homePlanetIdx: 1, beltAngleOffset: 0.52,  cycleOffset: 0.58 }, // Venus
+      { homePlanetIdx: 0, beltAngleOffset: -0.46, cycleOffset: 0.27 }  // Mercury
     ];
 
     // ---------- Bridge & Topology ----------
@@ -93,30 +345,18 @@
         const scr = api.screen;
         const isHero = typeof scr.isHeroDisplay === "boolean" ? scr.isHeroDisplay : Boolean(scr.isPrimary);
         const items = rawItems.map((i, idx) => ({
-          x: i.x,
-          y: i.y,
-          width: i.width,
-          height: i.height,
-          cx: i.x + i.width * 0.5,
-          cy: i.y + i.height * 0.5,
+          x: i.x, y: i.y, width: i.width, height: i.height,
+          cx: i.x + i.width * 0.5, cy: i.y + i.height * 0.5,
           isHero: idx === heroIdx
         }));
         return {
           screen: {
-            x: scr.x,
-            y: scr.y,
-            width: scr.width,
-            height: scr.height,
-            isHero,
+            x: scr.x, y: scr.y, width: scr.width, height: scr.height, isHero,
             orientation: scr.orientation || (scr.width >= scr.height ? "landscape" : "portrait")
           },
           hero: {
-            x: heroRaw.x,
-            y: heroRaw.y,
-            width: heroRaw.width,
-            height: heroRaw.height,
-            cx: heroRaw.x + heroRaw.width * 0.5,
-            cy: heroRaw.y + heroRaw.height * 0.5,
+            x: heroRaw.x, y: heroRaw.y, width: heroRaw.width, height: heroRaw.height,
+            cx: heroRaw.x + heroRaw.width * 0.5, cy: heroRaw.y + heroRaw.height * 0.5,
             orientation: heroRaw.orientation || (heroRaw.width >= heroRaw.height ? "landscape" : "portrait")
           },
           bounds: {
@@ -134,16 +374,23 @@
       return { screen: s, hero: s, bounds: { width: w, height: h }, count: 1, items: [s] };
     }
 
-    function getOrbitParams(topo) {
+    function defaultPitchDegForTopology(topo) {
       const isMulti = topo.count > 1;
       const hero = topo.hero;
       const hasVerticalStack = isMulti && topo.items.some(
         (s) => !s.isHero && (s.cy < hero.y + hero.height * 0.2 || s.cy > hero.y + hero.height * 0.8)
       );
-      const pitchX = hasVerticalStack ? 0.66 : isMulti ? 0.50 : 0.42;
-      const beltRadius = isMulti ? 0.70 : 0.585;
-      const beltWidth = isMulti ? 0.070 : 0.050;
-      return { isMulti, pitchX, beltRadius, beltWidth };
+      return hasVerticalStack ? 38 : isMulti ? 29 : 24;
+    }
+
+    function getOrbitParams(topo, pitchRad) {
+      const isMulti = topo.count > 1;
+      return {
+        isMulti,
+        pitchX: pitchRad,
+        beltRadius: isMulti ? 0.70 : 0.585,
+        beltWidth: isMulti ? 0.070 : 0.050
+      };
     }
 
     function getHeadline() {
@@ -153,7 +400,92 @@
       return raw || DEFAULT_HEADLINE;
     }
 
-    // ---------- Agent State Aggregation (Scheme 1 Compliant: Single-Word Full Names, Zero Third-Party Logos) ----------
+    // ---------- Shared Multi-Display 3D Camera State (Synced via Host Bridge + Auto-Rotate Anchor) ----------
+    const initialTopo = getTopology();
+    const defaultPitch = defaultPitchDegForTopology(initialTopo);
+    const camState = {
+      zoom: 1.0,
+      yawDeg: 0,
+      pitchDeg: defaultPitch,
+      autoRotate: false,
+      anchorMs: Date.now(),
+      anchorYawDeg: 0,
+      anchorPitchDeg: defaultPitch
+    };
+    const camCur = { zoom: 1.0, yawDeg: 0, pitchDeg: defaultPitch };
+    let panelOpen = false;
+
+    function wrapDeg180(deg) {
+      return ((deg + 180) % 360 + 360) % 360 - 180;
+    }
+
+    function applyIncomingCameraState(st) {
+      if (!st || typeof st !== "object") return;
+      if (typeof st.zoom === "number" && isFinite(st.zoom)) {
+        camState.zoom = Math.max(0.45, Math.min(2.10, st.zoom));
+      }
+      if (typeof st.yawDeg === "number" && isFinite(st.yawDeg)) {
+        camState.yawDeg = wrapDeg180(st.yawDeg);
+      }
+      if (typeof st.pitchDeg === "number" && isFinite(st.pitchDeg)) {
+        camState.pitchDeg = Math.max(6, Math.min(88, st.pitchDeg));
+      }
+      if (typeof st.autoRotate === "boolean") {
+        camState.autoRotate = st.autoRotate;
+      }
+      if (typeof st.anchorMs === "number" && isFinite(st.anchorMs)) {
+        camState.anchorMs = st.anchorMs;
+      }
+      if (typeof st.anchorYawDeg === "number" && isFinite(st.anchorYawDeg)) {
+        camState.anchorYawDeg = wrapDeg180(st.anchorYawDeg);
+      }
+      if (typeof st.anchorPitchDeg === "number" && isFinite(st.anchorPitchDeg)) {
+        camState.anchorPitchDeg = Math.max(6, Math.min(88, st.anchorPitchDeg));
+      }
+    }
+
+    function evalEffectiveCamera(wallMs) {
+      if (!camState.autoRotate) {
+        return { zoom: camState.zoom, yawDeg: camState.yawDeg, pitchDeg: camState.pitchDeg };
+      }
+      const elapsed = Math.max(0, (wallMs - camState.anchorMs) * 0.001);
+      const yawDeg = wrapDeg180(camState.anchorYawDeg + elapsed * AUTO_YAW_DEG_PER_SEC);
+      const pitchDeg = Math.max(8, Math.min(84, camState.anchorPitchDeg + Math.sin(elapsed * 0.07) * 4.5));
+      return { zoom: camState.zoom, yawDeg, pitchDeg };
+    }
+
+    function publishCameraState() {
+      if (api && typeof api.setThemeState === "function") {
+        api.setThemeState({
+          zoom: camState.zoom,
+          yawDeg: camState.yawDeg,
+          pitchDeg: camState.pitchDeg,
+          autoRotate: camState.autoRotate,
+          anchorMs: camState.anchorMs,
+          anchorYawDeg: camState.anchorYawDeg,
+          anchorPitchDeg: camState.anchorPitchDeg
+        });
+      }
+    }
+
+    if (api && typeof api.getThemeState === "function") {
+      const saved = api.getThemeState();
+      if (saved) {
+        applyIncomingCameraState(saved);
+        const eff0 = evalEffectiveCamera(Date.now());
+        camCur.zoom = eff0.zoom;
+        camCur.yawDeg = eff0.yawDeg;
+        camCur.pitchDeg = eff0.pitchDeg;
+      }
+    }
+    if (api && typeof api.subscribeThemeState === "function") {
+      api.subscribeThemeState((next) => {
+        applyIncomingCameraState(next);
+        if (panelOpen) syncCameraUI();
+      }, { immediate: false });
+    }
+
+    // ---------- Agent State Aggregation (Scheme 1: Single-Word Full Names, Zero Third-Party Logos) ----------
     let targetIntensity = 0.24;
     let smoothIntensity = 0.24;
     let activeAgents = [];
@@ -235,7 +567,31 @@
       });
     }
 
-    // ---------- Shared 3D Ecliptic Math (Identical Between WebGL2 & Canvas2D HUD) ----------
+    // ---------- Ephemeris & 3D Ecliptic Math ----------
+    function jplHeliocentricAngle(pl, nowMs) {
+      const d = (nowMs / 86400000) - 10957.5;
+      const L = pl.L0 + pl.n * d;
+      const M = (L - pl.wbar) * DEG;
+      const eqCenter = 2 * pl.e * Math.sin(M) + 1.25 * pl.e * pl.e * Math.sin(2 * M);
+      return -(L * DEG + eqCenter);
+    }
+
+    function jplMoonAngle(nowMs) {
+      const d = (nowMs / 86400000) - 10957.5;
+      return -((218.316 + 13.176396 * d) * DEG);
+    }
+
+    function eclipticVecTo3D(ex, ey, ez, yawRad, pitchX, rollZ) {
+      const cY = Math.cos(yawRad), sY = Math.sin(yawRad);
+      const x1 = ex * cY - ez * sY;
+      const z1 = ex * sY + ez * cY;
+      const cP = Math.cos(pitchX), sP = Math.sin(pitchX);
+      const y2 = ey * cP - z1 * sP;
+      const z2 = ey * sP + z1 * cP;
+      const cR = Math.cos(rollZ), sR = Math.sin(rollZ);
+      return [x1 * cR - y2 * sR, x1 * sR + y2 * cR, z2];
+    }
+
     function eclipticTo3D(ex, ez, pitchX, rollZ) {
       const py = -ez * Math.sin(pitchX);
       const pz = ez * Math.cos(pitchX);
@@ -258,156 +614,92 @@
       };
     }
 
-    // ---------- C1-Continuous Interstellar Mining Orbital Loop (Zero Jumps / Zero Teleports) ----------
+    // ---------- C1-Continuous Interstellar Mining Orbital Loop ----------
     function hermite2(p0, m0, p1, m1, u) {
       const u2 = u * u, u3 = u2 * u;
-      const h00 = 2 * u3 - 3 * u2 + 1;
-      const h10 = u3 - 2 * u2 + u;
-      const h01 = -2 * u3 + 3 * u2;
-      const h11 = u3 - u2;
       return [
-        h00 * p0[0] + h10 * m0[0] + h01 * p1[0] + h11 * m1[0],
-        h00 * p0[1] + h10 * m0[1] + h01 * p1[1] + h11 * m1[1]
+        (2 * u3 - 3 * u2 + 1) * p0[0] + (u3 - 2 * u2 + u) * m0[0] + (-2 * u3 + 3 * u2) * p1[0] + (u3 - u2) * m1[0],
+        (2 * u3 - 3 * u2 + 1) * p0[1] + (u3 - 2 * u2 + u) * m0[1] + (-2 * u3 + 3 * u2) * p1[1] + (u3 - u2) * m1[1]
       ];
     }
 
     function createMiningLoop(homeInfo, ag, orbitParams, rollZ) {
-      const homeR = homeInfo.orbitR;
-      const homeAng = homeInfo.ang;
-      const beltR = orbitParams.beltRadius;
-      const beltAng = homeAng + ag.beltAngleOffset;
-      const homeDockR = Math.max(homeInfo.pl.r * 2.25, 0.042);
-      const beltLoopR = 0.032;
-
+      const homeR = homeInfo.orbitR, homeAng = homeInfo.ang;
+      const beltR = orbitParams.beltRadius, beltAng = homeAng + ag.beltAngleOffset;
+      const homeDockR = Math.max(homeInfo.pl.r * 2.25, 0.042), beltLoopR = 0.032;
       const hx = Math.cos(homeAng) * homeR, hz = Math.sin(homeAng) * homeR;
       const bx = Math.cos(beltAng) * beltR, bz = Math.sin(beltAng) * beltR;
       const dirAng = Math.atan2(bz - hz, bx - hx);
-
       const bow = 0.24;
-      const aArr = dirAng + Math.PI * 0.5 + bow;
-      const dAlpha = Math.PI - 2 * bow;
-      const aDep = aArr + dAlpha;
-
-      const bIn = dirAng - Math.PI * 0.5 + bow;
-      const dBeta = Math.PI - 2 * bow;
-      const bOut = bIn + dBeta;
-
+      const aArr = dirAng + Math.PI * 0.5 + bow, dAlpha = Math.PI - 2 * bow, aDep = aArr + dAlpha;
+      const bIn = dirAng - Math.PI * 0.5 + bow, dBeta = Math.PI - 2 * bow, bOut = bIn + dBeta;
       const s1 = 0.34, s2 = 0.52, s3 = 0.84;
       const lenOut = s1, lenMine = s2 - s1, lenIn = s3 - s2, lenDock = 1.0 - s3;
-
       const pDep = [hx + Math.cos(aDep) * homeDockR, hz + Math.sin(aDep) * homeDockR];
       const vDep = [-Math.sin(aDep) * homeDockR * (dAlpha / lenDock), Math.cos(aDep) * homeDockR * (dAlpha / lenDock)];
-
       const pArr = [hx + Math.cos(aArr) * homeDockR, hz + Math.sin(aArr) * homeDockR];
       const vArr = [-Math.sin(aArr) * homeDockR * (dAlpha / lenDock), Math.cos(aArr) * homeDockR * (dAlpha / lenDock)];
-
       const qIn  = [bx + Math.cos(bIn)  * beltLoopR, bz + Math.sin(bIn)  * beltLoopR];
       const wIn  = [-Math.sin(bIn)  * beltLoopR * (dBeta / lenMine), Math.cos(bIn)  * beltLoopR * (dBeta / lenMine)];
-
       const qOut = [bx + Math.cos(bOut) * beltLoopR, bz + Math.sin(bOut) * beltLoopR];
       const wOut = [-Math.sin(bOut) * beltLoopR * (dBeta / lenMine), Math.cos(bOut) * beltLoopR * (dBeta / lenMine)];
 
       function sample3D(rawS) {
         const s = ((rawS % 1) + 1) % 1;
         let pt2;
-        if (s < s1) {
-          const u = s / lenOut;
-          pt2 = hermite2(pDep, [vDep[0] * lenOut, vDep[1] * lenOut], qIn, [wIn[0] * lenOut, wIn[1] * lenOut], u);
-        } else if (s < s2) {
-          const a = bIn + dBeta * ((s - s1) / lenMine);
-          pt2 = [bx + Math.cos(a) * beltLoopR, bz + Math.sin(a) * beltLoopR];
-        } else if (s < s3) {
-          const u = (s - s2) / lenIn;
-          pt2 = hermite2(qOut, [wOut[0] * lenIn, wOut[1] * lenIn], pArr, [vArr[0] * lenIn, vArr[1] * lenIn], u);
-        } else {
-          const a = aArr + dAlpha * ((s - s3) / lenDock);
-          pt2 = [hx + Math.cos(a) * homeDockR, hz + Math.sin(a) * homeDockR];
-        }
+        if (s < s1) pt2 = hermite2(pDep, [vDep[0] * lenOut, vDep[1] * lenOut], qIn, [wIn[0] * lenOut, wIn[1] * lenOut], s / lenOut);
+        else if (s < s2) { const a = bIn + dBeta * ((s - s1) / lenMine); pt2 = [bx + Math.cos(a) * beltLoopR, bz + Math.sin(a) * beltLoopR]; }
+        else if (s < s3) pt2 = hermite2(qOut, [wOut[0] * lenIn, wOut[1] * lenIn], pArr, [vArr[0] * lenIn, vArr[1] * lenIn], (s - s2) / lenIn);
+        else { const a = aArr + dAlpha * ((s - s3) / lenDock); pt2 = [hx + Math.cos(a) * homeDockR, hz + Math.sin(a) * homeDockR]; }
         return eclipticTo3D(pt2[0], pt2[1], orbitParams.pitchX, rollZ);
       }
-
       return { sample3D, hx, hz, homeDockR, s1, s2, s3 };
     }
 
     function evalMiningVessel(ag, homeInfo, orbitParams, fullWallSec, rollZ) {
       const loop = createMiningLoop(homeInfo, ag, orbitParams, rollZ);
-
       if (ag.state === "completed") {
         const dockPeriod = (Math.PI * 2) / 0.14;
         const ang = ((fullWallSec % dockPeriod) * 0.14) + ag.cycleOffset * Math.PI * 2;
-        const pos = eclipticTo3D(
-          loop.hx + Math.cos(ang) * loop.homeDockR,
-          loop.hz + Math.sin(ang) * loop.homeDockR,
-          orbitParams.pitchX,
-          rollZ
-        );
+        const pos = eclipticTo3D(loop.hx + Math.cos(ang) * loop.homeDockR, loop.hz + Math.sin(ang) * loop.homeDockR, orbitParams.pitchX, rollZ);
         const trail = [];
         for (let k = 0; k <= 8; k++) {
           const a = ang - k * 0.06;
-          trail.push(eclipticTo3D(
-            loop.hx + Math.cos(a) * loop.homeDockR,
-            loop.hz + Math.sin(a) * loop.homeDockR,
-            orbitParams.pitchX,
-            rollZ
-          ));
+          trail.push(eclipticTo3D(loop.hx + Math.cos(a) * loop.homeDockR, loop.hz + Math.sin(a) * loop.homeDockR, orbitParams.pitchX, rollZ));
         }
         return { pos, phase: "docked", trail, loop, phaseProgress: 0 };
       }
-
       if (ag.state === "waiting" || ag.state === "error") {
         const holdPeriod = (Math.PI * 2) / 0.42;
         const holdS = 0.17 + 0.004 * Math.sin((fullWallSec % holdPeriod) * 0.42);
         const pos = loop.sample3D(holdS);
         const trail = [];
-        for (let k = 0; k <= 10; k++) {
-          trail.push(loop.sample3D(holdS - k * 0.0040));
-        }
+        for (let k = 0; k <= 10; k++) trail.push(loop.sample3D(holdS - k * 0.0040));
         return { pos, phase: ag.state, trail, loop, phaseProgress: 0 };
       }
-
-      // Working: serene unhurried ~42s closed orbital round-trip
       const cyclePeriod = 1.0 / 0.024;
       const s = (((fullWallSec % cyclePeriod) * 0.024) + ag.cycleOffset) % 1;
       const pos = loop.sample3D(s);
-
       const trail = [];
-      const trailSteps = 14;
-      for (let k = 0; k <= trailSteps; k++) {
-        trail.push(loop.sample3D(s - k * 0.0062));
-      }
-
-      let phase = "outbound";
-      let phaseProgress = 0;
-      if (s < loop.s1) {
-        phase = "outbound";
-        phaseProgress = s / loop.s1;
-      } else if (s < loop.s2) {
-        phase = "mining";
-        phaseProgress = (s - loop.s1) / (loop.s2 - loop.s1);
-      } else if (s < loop.s3) {
-        phase = "inbound";
-        phaseProgress = (s - loop.s2) / (loop.s3 - loop.s2);
-      } else {
-        phase = "unloading";
-        phaseProgress = (s - loop.s3) / (1.0 - loop.s3);
-      }
-
+      for (let k = 0; k <= 14; k++) trail.push(loop.sample3D(s - k * 0.0062));
+      let phase = "outbound", phaseProgress = 0;
+      if (s < loop.s1) { phase = "outbound"; phaseProgress = s / loop.s1; }
+      else if (s < loop.s2) { phase = "mining"; phaseProgress = (s - loop.s1) / (loop.s2 - loop.s1); }
+      else if (s < loop.s3) { phase = "inbound"; phaseProgress = (s - loop.s2) / (loop.s3 - loop.s2); }
+      else { phase = "unloading"; phaseProgress = (s - loop.s3) / (1.0 - loop.s3); }
       return { pos, phase, phaseProgress, trail, loop };
     }
 
-    // ---------- Pre-Baked Milky Way Texture (Replaces 96 3D Noise Calls/Pixel/Frame With 1 Texture Fetch!) ----------
+    // ---------- Pre-Baked 1024px Milky Way Texture ----------
     function buildGalaxyCanvas() {
-      const size = 512;
+      const size = 1024;
       const c = document.createElement("canvas");
       c.width = size;
       c.height = size;
       const g = c.getContext("2d");
-
-      // Deep indigo-obsidian cosmic base
       g.fillStyle = "rgb(2, 3, 6)";
       g.fillRect(0, 0, size, size);
 
-      // Deterministic PRNG for identical Milky Way across all displays
       let seed = 133791;
       function rand() {
         seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -417,8 +709,6 @@
       g.save();
       g.translate(size * 0.5, size * 0.5);
       g.rotate(0.46);
-
-      // Broad cool stellar haze along galactic plane
       const bandGrad = g.createLinearGradient(0, -size * 0.34, 0, size * 0.34);
       bandGrad.addColorStop(0.0, "rgba(18, 22, 42, 0)");
       bandGrad.addColorStop(0.32, "rgba(32, 34, 58, 0.24)");
@@ -428,12 +718,12 @@
       g.fillStyle = bandGrad;
       g.fillRect(-size * 0.8, -size * 0.34, size * 1.6, size * 0.68);
 
-      // Layered luminous dust clouds & warm galactic core
+      const k = size / 512;
       g.globalCompositeOperation = "lighter";
       for (let i = 0; i < 64; i++) {
         const px = (rand() - 0.5) * size * 1.15;
         const py = (rand() - 0.5) * size * 0.28 * (0.4 + 0.6 * Math.exp(-Math.pow(px / (size * 0.45), 2)));
-        const rx = 28 + rand() * 82;
+        const rx = (28 + rand() * 82) * k;
         const warm = Math.exp(-Math.pow((px - size * 0.08) / (size * 0.28), 2));
         const rCol = Math.round(28 + warm * 46);
         const gCol = Math.round(28 + warm * 30);
@@ -448,13 +738,11 @@
         g.arc(px, py, rx, 0, Math.PI * 2);
         g.fill();
       }
-
-      // Organic dark molecular dust rift carving softly down the center of the Milky Way
       g.globalCompositeOperation = "source-over";
       for (let i = 0; i < 34; i++) {
         const px = (rand() - 0.5) * size * 1.1;
-        const py = Math.sin(px * 0.02) * 14 + (rand() - 0.5) * 26;
-        const rx = 18 + rand() * 44;
+        const py = (Math.sin((px / k) * 0.02) * 14 + (rand() - 0.5) * 26) * k;
+        const rx = (18 + rand() * 44) * k;
         const grad = g.createRadialGradient(px, py, 0, px, py, rx);
         grad.addColorStop(0, "rgba(2, 3, 7, 0.56)");
         grad.addColorStop(0.6, "rgba(2, 3, 7, 0.22)");
@@ -464,25 +752,20 @@
         g.arc(px, py, rx, 0, Math.PI * 2);
         g.fill();
       }
-
       g.restore();
       return c;
     }
 
     const galaxyCanvas = buildGalaxyCanvas();
 
-    // ---------- Canvas Setup (Strictly Opaque Base, Zero desynchronized) ----------
+    // ---------- Canvas & WebGL2 Setup (Strictly Opaque Base, Zero desynchronized) ----------
     const glCanvas = document.getElementById("gl");
     const hudCanvas = document.getElementById("hud");
     const hudCtx = hudCanvas.getContext("2d", { alpha: true });
 
     const gl = glCanvas.getContext("webgl2", {
-      alpha: false,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      powerPreference: "low-power",
-      preserveDrawingBuffer: false
+      alpha: false, antialias: false, depth: false, stencil: false,
+      powerPreference: "low-power", preserveDrawingBuffer: false
     });
     const fallbackCtx = gl ? null : glCanvas.getContext("2d", { alpha: false });
 
@@ -496,7 +779,6 @@
       gl_Position = vec4(p, 0.0, 1.0);
     }`;
 
-    // Streamlined, fast-compiling WebGL2 3D shader (only 5 fbm3 call-sites total, ZERO fbm3 on empty space!)
     const FRAG_SRC = `#version 300 es
     precision highp float;
 
@@ -513,6 +795,8 @@
     uniform float uSunRadius;
     uniform float uPitchX;
     uniform float uRollZ;
+    uniform float uCamYaw;
+    uniform vec3 uRingN;
     uniform float uBeltRadius;
     uniform float uBeltWidth;
     uniform vec4 uPlanets[9];
@@ -537,13 +821,12 @@
       return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
     }
 
-    // Fast 3-octave 3D FBM (only invoked on Sun & Planet pixels — < 2% of screen!)
     float fbm3(vec3 p) {
       float sum = 0.0;
-      float amp = 0.54;
-      for (int i = 0; i < 3; i++) {
+      float amp = 0.5;
+      for (int i = 0; i < 4; i++) {
         sum += amp * noise3(p);
-        p = p * 2.06 + vec3(17.1, 31.7, 11.3);
+        p = p * 2.05 + vec3(17.1, 31.7, 11.3);
         amp *= 0.5;
       }
       return sum;
@@ -570,15 +853,16 @@
       return t > 0.0 ? t : -1.0;
     }
 
-    // Ultra-light background: 1 texture fetch for Milky Way + 2 crisp O(1) star layers (ZERO fbm3!)
     vec3 shadeBackground(vec2 worldXY) {
       vec2 rel = worldXY - uSunXY;
-      float galSpin = uTime * 0.0016;
+      float galSpin = uTime * 0.0016 + uCamYaw * 0.35;
       float cg = cos(galSpin), sg = sin(galSpin);
       vec2 rotRel = vec2(rel.x * cg - rel.y * sg, rel.x * sg + rel.y * cg);
 
       vec2 galUv = rotRel / (max(uDesktopBounds.x, uDesktopBounds.y) * 1.15) + 0.5;
-      vec3 col = texture(uGalaxyTex, clamp(galUv, 0.0, 1.0)).rgb;
+      vec3 texRaw = texture(uGalaxyTex, clamp(galUv, 0.0, 1.0)).rgb;
+      vec3 texLin = pow(max(texRaw, vec3(0.0)), vec3(2.2));
+      vec3 col = texLin * (1.65 * 0.58) + vec3(0.0022, 0.0030, 0.0058);
 
       for (int layer = 0; layer < 2; layer++) {
         float cell = layer == 0 ? 52.0 : 104.0;
@@ -596,31 +880,30 @@
           float tw = 0.86 + 0.14 * sin(uTime * 0.26 + rnd * 62.8);
           float tint = hash21(id + 53.3);
           vec3 sCol = tint < 0.25 ? vec3(0.76, 0.86, 1.0) : (tint < 0.55 ? vec3(1.0, 0.92, 0.80) : vec3(0.94, 0.96, 1.0));
-          col += sCol * star * (0.22 + mag * 0.90) * tw;
+          col += sCol * star * (0.18 + mag * 0.78) * tw * 0.86;
         }
       }
       return col;
     }
 
     vec3 shadeSun(vec3 n, vec3 viewDir) {
-      vec3 p = rotY(n, uTime * 0.022);
+      vec3 p = rotY(n, uTime * 0.022 + uCamYaw);
       float w = fbm3(p * 4.2 + vec3(uTime * 0.015, -uTime * 0.012, uTime * 0.014));
       float g1 = fbm3(p * 8.2 + vec3(w * 1.35));
       float g2 = noise3(p * 18.0 - vec3(w));
       float ridge = 1.0 - abs(g1 * 2.0 - 1.0);
       float heat = clamp(pow(ridge, 1.2) * 0.72 + g2 * 0.34, 0.0, 1.0);
 
-      vec3 col = mix(vec3(0.58, 0.16, 0.03), vec3(0.98, 0.56, 0.14), smoothstep(0.08, 0.45, heat));
-      col = mix(col, vec3(1.00, 0.89, 0.56), smoothstep(0.45, 0.78, heat));
-      col = mix(col, vec3(1.00, 0.99, 0.93), smoothstep(0.78, 0.98, heat));
+      vec3 col = mix(vec3(0.54, 0.14, 0.02), vec3(0.94, 0.50, 0.12), smoothstep(0.08, 0.45, heat));
+      col = mix(col, vec3(0.98, 0.84, 0.48), smoothstep(0.45, 0.78, heat));
+      col = mix(col, vec3(1.00, 0.95, 0.84), smoothstep(0.78, 0.98, heat));
 
       float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
-      col *= (0.48 + 0.68 * pow(ndv, 0.52));
-      col += vec3(0.95, 0.36, 0.08) * pow(1.0 - ndv, 3.0) * 0.65;
-      return col;
+      col *= (0.44 + 0.66 * pow(ndv, 0.56));
+      col += vec3(0.88, 0.32, 0.07) * pow(1.0 - ndv, 3.0) * 0.52;
+      return col * 0.72;
     }
 
-    // Shared 2-FBM surface evaluation across all 8 planets + Moon (compiles 20x faster in Metal!)
     vec3 shadePlanet(int idx, vec3 hitPos, vec3 n, vec3 viewDir, float spin) {
       vec3 L = normalize(-hitPos);
       float ndl = dot(n, L);
@@ -629,17 +912,16 @@
       float fresnel = pow(1.0 - ndv, 3.2);
       float sunFacing = smoothstep(-0.15, 0.45, ndl);
 
-      vec3 p = rotY(n, spin);
+      vec3 p = rotY(n, spin + uCamYaw);
       float freq = idx == 2 ? 3.2 : (idx == 4 ? 5.0 : (idx == 7 ? 3.6 : 4.2));
       float f1 = fbm3(p * freq);
-      vec3 p2 = idx == 2 ? rotY(n, spin * 1.28) * 4.8 : (idx == 7 ? p * vec3(3.2, 8.8, 3.2) : p * (freq * 1.65));
+      vec3 p2 = idx == 2 ? rotY(n, spin * 1.28 + uCamYaw) * 4.8 : (idx == 7 ? p * vec3(3.2, 8.8, 3.2) : p * (freq * 1.65));
       float f2 = fbm3(p2 + vec3(f1 * 0.65));
 
       vec3 albedo = vec3(0.5);
       vec3 rimCol = vec3(0.9, 0.85, 0.78);
       float rimStrength = 0.25;
       float spec = 0.0;
-      vec3 nightEmit = vec3(0.0);
 
       if (idx == 0 || idx == 8) {
         float crater = smoothstep(0.35, 0.75, abs(noise3(p * 14.0) - 0.5) * 2.0);
@@ -658,8 +940,6 @@
           vec3 forest = mix(vec3(0.14, 0.33, 0.21), vec3(0.34, 0.48, 0.28), smoothstep(0.51, 0.78, f1));
           vec3 desert = mix(vec3(0.56, 0.48, 0.32), vec3(0.72, 0.60, 0.42), arid);
           albedo = mix(forest, desert, smoothstep(0.46, 0.68, arid));
-          float cityMask = smoothstep(0.62, 0.76, noise3(p * 24.0)) * smoothstep(0.0, -0.25, ndl) * (1.0 - smoothstep(0.54, 0.72, f2));
-          nightEmit = vec3(1.0, 0.76, 0.40) * cityMask * 0.45;
         } else {
           albedo = mix(vec3(0.04, 0.13, 0.34), vec3(0.11, 0.36, 0.62), smoothstep(0.24, 0.51, f1));
           vec3 H = normalize(L + viewDir);
@@ -696,10 +976,9 @@
         albedo = mix(albedo, vec3(0.46, 0.43, 0.38), smoothstep(0.74, 0.98, abs(p.y)) * 0.55);
         vec3 satC = uPlanets[5].xyz;
         float satR = uPlanets[5].w;
-        vec3 ringN = normalize(vec3(0.20, 0.91, 0.36));
-        float denom = dot(L, ringN);
+        float denom = dot(L, uRingN);
         if (abs(denom) > 0.001) {
-          float tR = dot(satC - hitPos, ringN) / denom;
+          float tR = dot(satC - hitPos, uRingN) / denom;
           if (tR > 0.0) {
             float rr = length(hitPos + L * tR - satC) / satR;
             if (rr > 1.38 && rr < 2.42 && !(rr > 1.93 && rr < 2.02)) diff *= 0.42;
@@ -719,8 +998,8 @@
         rimStrength = 0.68;
       }
 
-      vec3 lit = albedo * (0.025 + diff * 1.08) + vec3(1.0, 0.95, 0.86) * spec;
-      lit += rimCol * fresnel * sunFacing * rimStrength + nightEmit;
+      vec3 lit = albedo * (0.022 + diff * 1.02) + vec3(1.0, 0.95, 0.86) * spec;
+      lit += rimCol * fresnel * sunFacing * rimStrength;
       return lit;
     }
 
@@ -728,10 +1007,9 @@
       tRing = 1e9;
       vec3 satC = uPlanets[5].xyz;
       float satR = uPlanets[5].w;
-      vec3 ringN = normalize(vec3(0.20, 0.91, 0.36));
-      float denom = dot(rd, ringN);
+      float denom = dot(rd, uRingN);
       if (abs(denom) < 0.0005) return vec4(0.0);
-      float t = dot(satC - ro, ringN) / denom;
+      float t = dot(satC - ro, uRingN) / denom;
       if (t <= 0.0) return vec4(0.0);
 
       vec3 hit = ro + rd * t;
@@ -775,10 +1053,14 @@
           vec3 eHit = ro + rd * tEc;
           float er = length(eHit);
 
-          // Main Asteroid Belt — O(1) per-pixel procedural cellular specks
+          float cR = cos(-uRollZ), sR = sin(-uRollZ);
+          vec2 u1 = vec2(eHit.x * cR - eHit.y * sR, eHit.x * sR + eHit.y * cR);
+          float ezLocal = -u1.y * sin(uPitchX) + eHit.z * cos(uPitchX);
+          float beltAngBase = atan(ezLocal, u1.x) - uCamYaw;
+
           float beltEnv = exp(-pow((er - uBeltRadius) / uBeltWidth, 2.0));
           if (beltEnv > 0.01) {
-            float ang = atan(eHit.z, eHit.x) - uTime * 0.0045;
+            float ang = beltAngBase + uTime * 0.0045;
             vec2 bc = vec2(ang * 92.0, er * 210.0);
             vec2 bid = floor(bc);
             vec2 bf = fract(bc) - 0.5;
@@ -791,44 +1073,44 @@
               rock = smoothstep(bsz, bsz * 0.15, bd) * (0.45 + 0.55 * hash21(bid + 41.7));
             }
             float dustBand = 0.55 + 0.45 * sin(ang * 5.0 + er * 28.0) * cos(ang * 3.0 - er * 17.0);
-            add += vec3(0.84, 0.78, 0.68) * beltEnv * (0.042 * dustBand + rock * 0.52);
+            add += vec3(0.84, 0.78, 0.68) * beltEnv * (0.036 * dustBand + rock * 0.46) * 0.68;
           }
 
-          // Outer Kuiper Belt subtle ice dust beyond Neptune — O(1) cell lookup
           float kuiperR = uBeltRadius > 0.65 ? 2.52 : 1.66;
           float kEnv = exp(-pow((er - kuiperR) / 0.16, 2.0));
           if (kEnv > 0.01) {
-            float kAng = atan(eHit.z, eHit.x) - uTime * 0.0015;
+            float kAng = beltAngBase + uTime * 0.0015;
             vec2 kc = vec2(kAng * 120.0, er * 170.0);
             vec2 kid = floor(kc);
             vec2 kf = fract(kc) - 0.5;
             float krnd = hash21(kid + 103.5);
             float kRock = krnd > 0.72 ? smoothstep(0.16, 0.02, length(kf)) * 0.34 : 0.0;
-            add += vec3(0.68, 0.76, 0.92) * kEnv * (0.022 + kRock);
+            add += vec3(0.68, 0.76, 0.92) * kEnv * (0.018 + kRock) * 0.68;
           }
         }
       }
 
-      // Natural spherical solar corona (strictly gated so prominence FBM runs only on < 0.8% of pixels!)
+      // Calibrated 暗夜低亮 solar corona
       float dSun = length(p);
       float coronaR = max(0.001, dSun / uSunRadius);
       if (coronaR < 8.5) {
         float breathe = 1.0 + 0.025 * sin(uTime * 0.32) * uIntensity;
-        float c1 = exp(-coronaR * 0.68 / breathe) * (0.28 + 0.16 * uIntensity);
-        float c2 = exp(-coronaR * 2.1 / breathe) * (0.55 + 0.22 * uIntensity);
-        float c3 = exp(-coronaR * 5.2) * 0.85;
+        float c1 = exp(-coronaR * 1.32 / breathe) * (0.26 + 0.14 * uIntensity);
+        float c2 = exp(-coronaR * 3.67 / breathe) * (0.48 + 0.20 * uIntensity);
+        float c3 = exp(-coronaR * 5.6) * 0.72;
 
         float angS = atan(p.y, p.x);
         float rays = 0.78 + 0.22 * sin(angS * 6.0 + uTime * 0.025) * cos(angS * 3.0 - uTime * 0.018);
 
-        add += vec3(0.90, 0.36, 0.10) * c1 * rays;
-        add += vec3(1.00, 0.68, 0.28) * c2;
-        add += vec3(1.00, 0.94, 0.80) * c3;
+        vec3 corona = vec3(0.88, 0.34, 0.09) * c1 * rays;
+        corona += vec3(0.98, 0.64, 0.25) * c2;
+        corona += vec3(1.00, 0.92, 0.76) * c3;
 
         if (coronaR > 0.65 && coronaR < 1.85) {
           float prom = fbm3(vec3(cos(angS) * 3.2, sin(angS) * 3.2, uTime * 0.042)) * exp(-pow((coronaR - 1.12) / 0.24, 2.0));
-          add += vec3(1.00, 0.58, 0.18) * prom * (0.55 + 0.35 * uIntensity);
+          corona += vec3(0.98, 0.54, 0.16) * prom * (0.48 + 0.30 * uIntensity);
         }
+        add += corona * 0.48;
       }
       return add;
     }
@@ -840,7 +1122,8 @@
 
       vec3 ro = vec3(0.0, 0.0, FOCAL);
       vec3 rd = normalize(vec3(p.x, p.y, -FOCAL));
-      vec3 color = shadeBackground(worldXY);
+      float pxStep = max(abs(dFdx(p.x)), abs(dFdy(p.y)));
+      vec3 bgColor = shadeBackground(worldXY);
 
       float bestT = 1e9;
       int bestIdx = -2;
@@ -866,26 +1149,34 @@
       float tRing;
       vec4 ringSample = evalSaturnRing(ro, rd, tRing);
       vec3 atmo = evalCosmicAtmosphere(p, ro, rd);
+      vec3 spaceCol = bgColor + atmo;
+      if (ringSample.a > 0.001) spaceCol = mix(spaceCol, ringSample.rgb, ringSample.a);
 
-      if (bestIdx == -2) {
-        color += atmo;
-        if (ringSample.a > 0.001) color = mix(color, ringSample.rgb, ringSample.a);
-      } else if (bestIdx == -1) {
+      vec3 color = spaceCol;
+      if (bestIdx == -1) {
         vec3 hit = ro + rd * bestT;
-        vec3 sunCol = shadeSun(normalize(hit), -rd);
+        vec3 sunCol = shadeSun(normalize(hit), -rd) + atmo * 0.22;
         if (ringSample.a > 0.001 && tRing < bestT) sunCol = mix(sunCol, ringSample.rgb, ringSample.a);
-        color = sunCol + atmo * 0.25;
-      } else {
+        float bS = dot(ro, rd);
+        float dPerpS = sqrt(max(0.0, dot(ro, ro) - bS * bS));
+        float edgeS = smoothstep(uSunRadius, uSunRadius - max(pxStep * (bestT / FOCAL) * 1.4, 0.0005), dPerpS);
+        color = mix(spaceCol, sunCol, edgeS);
+      } else if (bestIdx >= 0) {
         vec3 hit = ro + rd * bestT;
         vec3 n = normalize(hit - bestPlanet.xyz);
         vec3 planetCol = shadePlanet(bestIdx, hit, n, -rd, bestSpin);
-        planetCol += atmo * (bestPlanet.z < 0.0 ? 0.55 : 0.08);
+        planetCol += atmo * (bestPlanet.z < 0.0 ? 0.50 : 0.06);
         if (ringSample.a > 0.001 && tRing < bestT) planetCol = mix(planetCol, ringSample.rgb, ringSample.a);
-        color = planetCol;
+        vec3 ocP = ro - bestPlanet.xyz;
+        float bP = dot(ocP, rd);
+        float dPerpP = sqrt(max(0.0, dot(ocP, ocP) - bP * bP));
+        float edgeP = smoothstep(bestPlanet.w, bestPlanet.w - max(pxStep * (bestT / FOCAL) * 1.35, 0.0004), dPerpP);
+        color = mix(spaceCol, planetCol, edgeP);
       }
 
+      color *= 0.68;
       color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
-      color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.15));
+      color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
       fragColor = vec4(color, 1.0);
     }`;
 
@@ -928,6 +1219,8 @@
         sunRadius: gl.getUniformLocation(prog, "uSunRadius"),
         pitchX: gl.getUniformLocation(prog, "uPitchX"),
         rollZ: gl.getUniformLocation(prog, "uRollZ"),
+        camYaw: gl.getUniformLocation(prog, "uCamYaw"),
+        ringN: gl.getUniformLocation(prog, "uRingN"),
         beltRadius: gl.getUniformLocation(prog, "uBeltRadius"),
         beltWidth: gl.getUniformLocation(prog, "uBeltWidth"),
         planets: gl.getUniformLocation(prog, "uPlanets"),
@@ -942,7 +1235,6 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, galaxyCanvas);
-
       gl.useProgram(glProgram);
       gl.uniform1i(glUniforms.galaxyTex, 0);
     }
@@ -963,16 +1255,153 @@
       if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     }, false);
 
+    // ---------- Hero Bottom-Right Translucent Camera Controls Wiring ----------
+    const camOverlay = document.getElementById("camOverlay");
+    const camPanel = document.getElementById("camPanel");
+    const camToggleBtn = document.getElementById("camToggleBtn");
+    const closeCamBtn = document.getElementById("closeCamBtn");
+    const resetCamBtn = document.getElementById("resetCamBtn");
+    const autoRotSwitch = document.getElementById("autoRotSwitch");
+    const zoomRange = document.getElementById("zoomRange");
+    const yawRange = document.getElementById("yawRange");
+    const pitchRange = document.getElementById("pitchRange");
+    const zoomVal = document.getElementById("zoomVal");
+    const yawVal = document.getElementById("yawVal");
+    const pitchVal = document.getElementById("pitchVal");
+
+    function syncCameraUI(eff) {
+      const src = eff || evalEffectiveCamera(Date.now());
+      zoomRange.value = src.zoom.toFixed(2);
+      yawRange.value = Math.round(src.yawDeg);
+      pitchRange.value = Math.round(src.pitchDeg);
+      zoomVal.textContent = `${src.zoom.toFixed(2)}×`;
+      yawVal.textContent = `${Math.round(src.yawDeg)}°`;
+      pitchVal.textContent = `${Math.round(src.pitchDeg)}°`;
+      autoRotSwitch.dataset.on = String(camState.autoRotate);
+      autoRotSwitch.setAttribute("aria-checked", String(camState.autoRotate));
+    }
+
+    function setPanelOpen(open) {
+      panelOpen = open;
+      camPanel.classList.toggle("is-open", open);
+      camToggleBtn.classList.toggle("is-active", open);
+      if (open) syncCameraUI();
+    }
+
+    function reanchorAndPublish(nowMs) {
+      camState.anchorMs = nowMs;
+      camState.anchorYawDeg = camState.yawDeg;
+      camState.anchorPitchDeg = camState.pitchDeg;
+      publishCameraState();
+    }
+
+    if (initialTopo.screen.isHero) {
+      camOverlay.classList.add("is-hero");
+      syncCameraUI();
+
+      camToggleBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setPanelOpen(!panelOpen);
+      });
+      closeCamBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setPanelOpen(false);
+      });
+      camPanel.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+      zoomRange.addEventListener("input", () => {
+        camState.zoom = parseFloat(zoomRange.value);
+        publishCameraState();
+        syncCameraUI();
+      });
+      yawRange.addEventListener("input", () => {
+        const nowMs = Date.now();
+        const eff = evalEffectiveCamera(nowMs);
+        camState.yawDeg = parseFloat(yawRange.value);
+        camState.pitchDeg = eff.pitchDeg;
+        reanchorAndPublish(nowMs);
+        syncCameraUI({ zoom: camState.zoom, yawDeg: camState.yawDeg, pitchDeg: camState.pitchDeg });
+      });
+      pitchRange.addEventListener("input", () => {
+        const nowMs = Date.now();
+        const eff = evalEffectiveCamera(nowMs);
+        camState.yawDeg = eff.yawDeg;
+        camState.pitchDeg = parseFloat(pitchRange.value);
+        reanchorAndPublish(nowMs);
+        syncCameraUI({ zoom: camState.zoom, yawDeg: camState.yawDeg, pitchDeg: camState.pitchDeg });
+      });
+      autoRotSwitch.addEventListener("click", () => {
+        const nowMs = Date.now();
+        const eff = evalEffectiveCamera(nowMs);
+        camState.yawDeg = eff.yawDeg;
+        camState.pitchDeg = eff.pitchDeg;
+        camState.autoRotate = !camState.autoRotate;
+        reanchorAndPublish(nowMs);
+        syncCameraUI(eff);
+      });
+      resetCamBtn.addEventListener("click", () => {
+        const nowMs = Date.now();
+        const topoNow = getTopology();
+        camState.zoom = 1.0;
+        camState.yawDeg = 0;
+        camState.pitchDeg = defaultPitchDegForTopology(topoNow);
+        camState.autoRotate = false;
+        reanchorAndPublish(nowMs);
+        syncCameraUI();
+      });
+
+      // Optional direct wheel zoom & drag orbit on Hero canvas (clicking canvas also collapses open panel)
+      let dragState = null;
+      hudCanvas.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.0018);
+        camState.zoom = Math.max(0.45, Math.min(2.10, camState.zoom * factor));
+        publishCameraState();
+        if (panelOpen) syncCameraUI();
+      }, { passive: false });
+
+      hudCanvas.addEventListener("pointerdown", (e) => {
+        const nowMs = Date.now();
+        const eff = evalEffectiveCamera(nowMs);
+        camState.yawDeg = eff.yawDeg;
+        camState.pitchDeg = eff.pitchDeg;
+        camState.anchorMs = nowMs;
+        camState.anchorYawDeg = eff.yawDeg;
+        camState.anchorPitchDeg = eff.pitchDeg;
+        dragState = { startX: e.clientX, startY: e.clientY, origYaw: eff.yawDeg, origPitch: eff.pitchDeg, moved: false };
+        hudCanvas.setPointerCapture(e.pointerId);
+      });
+      hudCanvas.addEventListener("pointermove", (e) => {
+        if (!dragState) return;
+        const dx = e.clientX - dragState.startX;
+        const dy = e.clientY - dragState.startY;
+        if (Math.hypot(dx, dy) > 4) dragState.moved = true;
+        if (!dragState.moved) return;
+        const nowMs = Date.now();
+        camState.yawDeg = wrapDeg180(dragState.origYaw + dx * 0.35);
+        camState.pitchDeg = Math.max(6, Math.min(88, dragState.origPitch + dy * 0.28));
+        reanchorAndPublish(nowMs);
+        if (panelOpen) syncCameraUI({ zoom: camState.zoom, yawDeg: camState.yawDeg, pitchDeg: camState.pitchDeg });
+      });
+      hudCanvas.addEventListener("pointerup", () => {
+        if (dragState && !dragState.moved && panelOpen) setPanelOpen(false);
+        dragState = null;
+      });
+      hudCanvas.addEventListener("pointercancel", () => { dragState = null; });
+    } else {
+      hudCanvas.style.pointerEvents = "none";
+    }
+
     let cssW = 1440, cssH = 900, hudDpr = 1, glDpr = 1;
     function resize() {
       cssW = Math.max(1, window.innerWidth || 1440);
       cssH = Math.max(1, window.innerHeight || 900);
       const rawDpr = window.devicePixelRatio || 1;
-      // Full crisp Retina on 2D HUD (text, hairline orbits, mining vessels), lean logical resolution on 3D shader canvas
+      // Full native Retina 2x on both HUD & WebGL2 (capped only above 3840px wide for ultra-low GPU budget!)
       hudDpr = Math.min(rawDpr, 2);
-      const maxGlDim = 2560;
-      const baseGlScale = Math.min(rawDpr, 1.0);
-      const fitScale = Math.min(1.0, maxGlDim / Math.max(cssW, cssH));
+      const maxGlDim = 3840;
+      const baseGlScale = Math.min(rawDpr, 2);
+      const fitScale = Math.min(1.0, maxGlDim / Math.max(cssW * baseGlScale, cssH * baseGlScale));
       glDpr = baseGlScale * fitScale;
 
       hudCanvas.width = Math.round(cssW * hudDpr);
@@ -1000,14 +1429,14 @@
       g.fillRect(0, 0, cssW, cssH);
       const sPt = project3DToScreen([0, 0, 0], sunX, sunY, sysScale, viewScaleX, viewScaleY, scr.x, scr.y);
       const sR = sunRadius * sysScale * ((viewScaleX + viewScaleY) * 0.5);
-      const grad = g.createRadialGradient(sPt.x, sPt.y, sR * 0.1, sPt.x, sPt.y, sR * 3.8);
-      grad.addColorStop(0, "rgba(255, 248, 224, 1)");
-      grad.addColorStop(0.28, "rgba(255, 168, 66, 0.9)");
-      grad.addColorStop(0.65, "rgba(218, 92, 26, 0.24)");
+      const grad = g.createRadialGradient(sPt.x, sPt.y, sR * 0.1, sPt.x, sPt.y, sR * 3.2);
+      grad.addColorStop(0, "rgba(255, 240, 210, 0.92)");
+      grad.addColorStop(0.28, "rgba(235, 146, 56, 0.72)");
+      grad.addColorStop(0.65, "rgba(180, 74, 22, 0.18)");
       grad.addColorStop(1, "rgba(0, 0, 0, 0)");
       g.fillStyle = grad;
       g.beginPath();
-      g.arc(sPt.x, sPt.y, sR * 3.8, 0, Math.PI * 2);
+      g.arc(sPt.x, sPt.y, sR * 3.2, 0, Math.PI * 2);
       g.fill();
 
       for (let i = 0; i < planetPos3D.length; i++) {
@@ -1025,6 +1454,7 @@
     const planetVec4 = new Float32Array(9 * 4);
     const spinArr = new Float32Array(9);
     let lastNow = performance.now();
+    let lastUISyncMs = 0;
 
     function renderFrame(now) {
       if (document.hidden) return;
@@ -1032,32 +1462,50 @@
       lastNow = now;
       smoothIntensity += (targetIntensity - smoothIntensity) * Math.min(1, dt * 1.6);
 
-      // Zero-IPC wall-clock synchronization across all macOS display WKWebViews
       const wallMs = Date.now();
-      const wallSec = (wallMs % 43200000) * 0.001; // 12h float32-safe wrap for GLSL uTime
+      const wallSec = (wallMs % 43200000) * 0.001;
       const fullWallSec = wallMs * 0.001;
+
+      const eff = evalEffectiveCamera(wallMs);
+      const damp = Math.min(1, dt * 10);
+      camCur.zoom += (eff.zoom - camCur.zoom) * damp;
+      let yawDiff = eff.yawDeg - camCur.yawDeg;
+      if (yawDiff > 180) yawDiff -= 360;
+      if (yawDiff < -180) yawDiff += 360;
+      camCur.yawDeg = wrapDeg180(camCur.yawDeg + yawDiff * damp);
+      camCur.pitchDeg += (eff.pitchDeg - camCur.pitchDeg) * damp;
+
+      if (panelOpen && camState.autoRotate && now - lastUISyncMs > 140) {
+        lastUISyncMs = now;
+        syncCameraUI(eff);
+      }
+
+      const camYawRad = camCur.yawDeg * DEG;
+      const camPitchRad = camCur.pitchDeg * DEG;
 
       const topo = getTopology();
       const scr = topo.screen;
       const hero = topo.hero;
-      const orbitParams = getOrbitParams(topo);
+      const orbitParams = getOrbitParams(topo, camPitchRad);
 
       const rollPeriod = (Math.PI * 2) / 0.010;
       const dynamicRollZ = ECLIPTIC_ROLL_Z + Math.sin((fullWallSec % rollPeriod) * 0.010) * 0.010;
 
       const sunX = hero.cx;
       const sunY = hero.y + hero.height * (hero.orientation === "portrait" ? 0.52 : 0.56);
-      const sysScale = Math.min(hero.width * 0.72, hero.height * 1.16);
+      const sysScale = Math.min(hero.width * 0.72, hero.height * 1.16) * camCur.zoom;
       const sunRadius = 0.094;
 
-      // Compute exact 3D planet centers in float64 JS (adaptive single vs multi-display spacing)
+      const rawRingN = eclipticVecTo3D(0.36, 0.893, 0.27, camYawRad, camPitchRad, dynamicRollZ);
+      const rLen = Math.hypot(rawRingN[0], rawRingN[1], rawRingN[2]) || 1;
+      const ringN = [rawRingN[0] / rLen, rawRingN[1] / rLen, rawRingN[2] / rLen];
+
       const planetPos3D = [];
       for (let i = 0; i < PLANET_SPECS.length; i++) {
         const pl = PLANET_SPECS[i];
         const orbitR = orbitParams.isMulti ? pl.orbitM : pl.orbit1;
-        const totalSpeed = pl.speed + 0.0012;
-        const period = (Math.PI * 2) / totalSpeed;
-        const ang = pl.phase + ((fullWallSec % period) * totalSpeed);
+        // Real-time NASA JPL J2000 absolute heliocentric angle + camera yaw
+        const ang = jplHeliocentricAngle(pl, wallMs) + camYawRad;
         const p3 = orbitPoint3D(orbitR, ang, orbitParams.pitchX, dynamicRollZ);
         const rWorld = pl.r * (orbitParams.isMulti && i >= 4 ? 1.14 : 1.0);
         planetPos3D.push({ p3, ang, pl, orbitR, rWorld });
@@ -1071,10 +1519,8 @@
         spinArr[i] = (fullWallSec % spinPeriod) * pl.spin;
       }
 
-      // Earth's orbiting Moon (index 8)
       const earthP = planetPos3D[2].p3;
-      const moonPeriod = (Math.PI * 2) / 0.038;
-      const moonAng = (fullWallSec % moonPeriod) * 0.038;
+      const moonAng = jplMoonAngle(wallMs) + camYawRad;
       const moonOff = orbitPoint3D(0.044, moonAng, orbitParams.pitchX, dynamicRollZ);
       planetVec4[8 * 4 + 0] = earthP[0] + moonOff[0];
       planetVec4[8 * 4 + 1] = earthP[1] + moonOff[1];
@@ -1085,7 +1531,7 @@
       const viewScaleX = cssW / Math.max(1, scr.width);
       const viewScaleY = cssH / Math.max(1, scr.height);
 
-      // 1) Lightweight WebGL2 3D Analytic Sphere + Ring Pass
+      // 1) Retina WebGL2 3D Analytic Sphere + Ring Pass
       if (gl && !glContextLost && glProgram && glUniforms && galaxyTex) {
         gl.useProgram(glProgram);
         gl.activeTexture(gl.TEXTURE0);
@@ -1099,6 +1545,8 @@
         gl.uniform1f(glUniforms.sunRadius, sunRadius);
         gl.uniform1f(glUniforms.pitchX, orbitParams.pitchX);
         gl.uniform1f(glUniforms.rollZ, dynamicRollZ);
+        gl.uniform1f(glUniforms.camYaw, camYawRad);
+        gl.uniform3f(glUniforms.ringN, ringN[0], ringN[1], ringN[2]);
         gl.uniform1f(glUniforms.beltRadius, orbitParams.beltRadius);
         gl.uniform1f(glUniforms.beltWidth, orbitParams.beltWidth);
         gl.uniform4fv(glUniforms.planets, planetVec4);
@@ -1108,7 +1556,7 @@
         render2DFallback(fallbackCtx, planetPos3D, sunX, sunY, sysScale, sunRadius, viewScaleX, viewScaleY, scr);
       }
 
-      // 2) Crisp Retina 2D Overlay: Hairline Orbits + Planet Wakes + Hero-Only Interstellar Mining & Headline
+      // 2) Crisp Retina 2D Overlay: Subtle Orbits + Trailing Wakes + Hero-Only Interstellar Mining & Headline
       hudCtx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
       hudCtx.clearRect(0, 0, cssW, cssH);
 
@@ -1116,7 +1564,6 @@
         return project3DToScreen(p3, sunX, sunY, sysScale, viewScaleX, viewScaleY, scr.x, scr.y);
       }
 
-      // Whisper-thin projected 3D elliptical orbits & soft trailing wakes across ALL displays
       for (let i = 0; i < PLANET_SPECS.length; i++) {
         const pInfo = planetPos3D[i];
         const segs = 96;
@@ -1126,27 +1573,27 @@
           if (s === 0) hudCtx.moveTo(pt.x, pt.y);
           else hudCtx.lineTo(pt.x, pt.y);
         }
-        hudCtx.strokeStyle = "rgba(218, 206, 188, 0.072)";
-        hudCtx.lineWidth = 0.72;
+        hudCtx.strokeStyle = `rgba(218, 212, 202, ${TONE.orbitAlpha.toFixed(3)})`;
+        hudCtx.lineWidth = 0.85;
         hudCtx.stroke();
 
-        const wakeSpan = 0.34;
+        const wakeSpan = 0.36;
         const wSteps = 12;
         for (let s = 0; s < wSteps; s++) {
           const f0 = s / wSteps, f1 = (s + 1) / wSteps;
-          const p0 = proj(orbitPoint3D(pInfo.orbitR, pInfo.ang - wakeSpan * (1 - f0), orbitParams.pitchX, dynamicRollZ));
-          const p1 = proj(orbitPoint3D(pInfo.orbitR, pInfo.ang - wakeSpan * (1 - f1), orbitParams.pitchX, dynamicRollZ));
+          const p0 = proj(orbitPoint3D(pInfo.orbitR, pInfo.ang + wakeSpan * (1 - f0), orbitParams.pitchX, dynamicRollZ));
+          const p1 = proj(orbitPoint3D(pInfo.orbitR, pInfo.ang + wakeSpan * (1 - f1), orbitParams.pitchX, dynamicRollZ));
           hudCtx.beginPath();
           hudCtx.moveTo(p0.x, p0.y);
           hudCtx.lineTo(p1.x, p1.y);
-          hudCtx.strokeStyle = `rgba(235, 224, 204, ${(Math.pow(f1, 2.2) * 0.19).toFixed(3)})`;
-          hudCtx.lineWidth = 0.85;
+          hudCtx.strokeStyle = `rgba(235, 226, 210, ${(Math.pow(f1, 2.1) * 0.28 * TONE.exposure).toFixed(3)})`;
+          hudCtx.lineWidth = 0.95;
           hudCtx.stroke();
         }
       }
 
-      // Interstellar Mining Vessels (C1 closed loop + tiny dot + open arc + single-word Agent name) & Headline — EXCLUSIVELY on App Primary Display!
       if (scr.isHero) {
+        const hudScaleAlpha = 0.72 + 0.28 * TONE.exposure;
         const arcR = Math.max(10.5, Math.min(cssW, cssH) * 0.022);
         const arcRotPeriod = (Math.PI * 2) / 0.14;
         const arcRot = (fullWallSec % arcRotPeriod) * 0.14;
@@ -1162,7 +1609,6 @@
           const isDone = ag.state === "completed";
           const [cr, cg, cb] = isErr ? [228, 108, 108] : isW ? [242, 208, 140] : ag.rgb;
 
-          // Whisper-faint closed orbital mining corridor
           if (!isDone) {
             hudCtx.save();
             hudCtx.setLineDash([2.5, 4.5]);
@@ -1174,13 +1620,12 @@
               else hudCtx.lineTo(pt.x, pt.y);
             }
             hudCtx.closePath();
-            hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},${isW || isErr ? 0.11 : 0.14})`;
+            hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},${((isW || isErr ? 0.10 : 0.13) * hudScaleAlpha).toFixed(3)})`;
             hudCtx.lineWidth = 0.72;
             hudCtx.stroke();
             hudCtx.restore();
           }
 
-          // Continuous fading ion-thruster wake sampled along past curve positions
           if (info.trail.length > 1) {
             for (let k = 0; k < info.trail.length - 1; k++) {
               const pA = proj(info.trail[k]);
@@ -1189,7 +1634,7 @@
               hudCtx.beginPath();
               hudCtx.moveTo(pA.x, pA.y);
               hudCtx.lineTo(pB.x, pB.y);
-              hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},${(fade * (isW || isErr ? 0.24 : isDone ? 0.28 : 0.64)).toFixed(3)})`;
+              hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},${(fade * (isW || isErr ? 0.22 : isDone ? 0.24 : 0.58) * hudScaleAlpha).toFixed(3)})`;
               hudCtx.lineWidth = 1.3 * fade + 0.35;
               hudCtx.stroke();
             }
@@ -1199,31 +1644,28 @@
           hudCtx.save();
           hudCtx.translate(vPt.x, vPt.y);
 
-          const miningGlow = info.phase === "mining" ? Math.sin(info.phaseProgress * Math.PI) * 0.35 : 0;
+          const miningGlow = info.phase === "mining" ? Math.sin(info.phaseProgress * Math.PI) * 0.30 : 0;
           const waitBreath = isW || isErr ? (0.65 + 0.35 * breathSin) : 1.0;
 
-          // Small luminous mining vessel dot
           hudCtx.beginPath();
-          hudCtx.arc(0, 0, isW || isErr ? 2.6 : 2.3 + miningGlow * 0.6, 0, Math.PI * 2);
+          hudCtx.arc(0, 0, isW || isErr ? 2.5 : 2.2 + miningGlow * 0.5, 0, Math.PI * 2);
           hudCtx.fillStyle = isErr
-            ? `rgba(244, 152, 148, ${(0.82 + 0.18 * waitBreath).toFixed(3)})`
+            ? `rgba(244, 152, 148, ${((0.78 + 0.18 * waitBreath) * hudScaleAlpha).toFixed(3)})`
             : isW
-              ? `rgba(252, 230, 174, ${(0.82 + 0.18 * waitBreath).toFixed(3)})`
-              : `rgba(${Math.min(255, cr + 55)},${Math.min(255, cg + 55)},${Math.min(255, cb + 55)},0.98)`;
+              ? `rgba(252, 230, 174, ${((0.78 + 0.18 * waitBreath) * hudScaleAlpha).toFixed(3)})`
+              : `rgba(${Math.min(255, cr + 48)},${Math.min(255, cg + 48)},${Math.min(255, cb + 48)},${(0.92 * hudScaleAlpha).toFixed(3)})`;
           hudCtx.fill();
 
-          // Scheme 1 single graceful open arc
           hudCtx.save();
           hudCtx.rotate(isW || isErr || isDone ? -0.35 : arcRot);
           hudCtx.beginPath();
           hudCtx.arc(0, 0, arcR, -0.95, 1.35);
-          hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},${(isDone ? 0.42 : isW || isErr ? 0.48 + 0.34 * waitBreath : 0.68 + miningGlow * 0.25).toFixed(3)})`;
+          hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},${((isDone ? 0.38 : isW || isErr ? 0.44 + 0.30 * waitBreath : 0.62 + miningGlow * 0.22) * hudScaleAlpha).toFixed(3)})`;
           hudCtx.lineWidth = 1.05;
           hudCtx.lineCap = "round";
           hudCtx.stroke();
           hudCtx.restore();
 
-          // Single-word full Agent name beside arc (auto-flips left if near right screen edge)
           const fontPx = Math.max(10.5, Math.min(13.5, Math.round(arcR * 0.72)));
           hudCtx.font = `400 ${fontPx}px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif`;
           const textW = hudCtx.measureText(ag.name).width;
@@ -1235,23 +1677,21 @@
           hudCtx.beginPath();
           hudCtx.moveTo(dir * arcR * 0.65, -arcR * 0.50);
           hudCtx.lineTo(lx, ly);
-          hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},0.42)`;
+          hudCtx.strokeStyle = `rgba(${cr},${cg},${cb},${(0.38 * hudScaleAlpha).toFixed(3)})`;
           hudCtx.lineWidth = 0.85;
           hudCtx.stroke();
 
-          hudCtx.fillStyle = `rgba(${Math.min(255, cr + 38)},${Math.min(255, cg + 38)},${Math.min(255, cb + 38)},${isDone ? 0.62 : 0.92})`;
+          hudCtx.fillStyle = `rgba(${Math.min(255, cr + 34)},${Math.min(255, cg + 34)},${Math.min(255, cb + 34)},${((isDone ? 0.56 : 0.84) * hudScaleAlpha).toFixed(3)})`;
           hudCtx.textAlign = flipLeft ? "right" : "left";
           hudCtx.textBaseline = "middle";
           hudCtx.fillText(ag.name, lx + dir * 5, ly);
-
           hudCtx.restore();
         }
 
-        // Centered ultra-thin cinematic headline in upper deep space
         hudCtx.save();
         hudCtx.textAlign = "center";
         hudCtx.textBaseline = "middle";
-        hudCtx.fillStyle = "rgba(242, 238, 230, 0.86)";
+        hudCtx.fillStyle = `rgba(238, 232, 222, ${TONE.headlineAlpha.toFixed(2)})`;
         const skyY = cssH * (scr.orientation === "portrait" ? 0.12 : 0.14);
         drawFittedText(
           hudCtx,
@@ -1272,7 +1712,6 @@
       requestAnimationFrame(loop);
     }
 
-    // Paint the initial frame synchronously before first reveal to prevent any black flash on startup
     renderFrame(performance.now());
     requestAnimationFrame(loop);
   })();

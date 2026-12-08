@@ -23,6 +23,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var nextHotKeyID: UInt32 = 0
     private var hotKeyIsDown = false
     private var keyMonitor: Any?
+    private var mouseMonitor: Any?
+    private var cursorHideTask: Task<Void, Never>?
+    private var cursorHidden = false
     private var pendingExitKey: UInt16?
     private var displayAssertion: IOPMAssertionID?
     private var appNapActivity: NSObjectProtocol?
@@ -104,6 +107,12 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self, self.handleLocalKey(event) else { return event }
             return nil
+        }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDown, .leftMouseDragged, .scrollWheel]
+        ) { [weak self] event in
+            self?.handlePointerActivity()
+            return event
         }
 
         let workspaceNotifications = NSWorkspace.shared.notificationCenter
@@ -307,8 +316,31 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         )
         updateMenu()
         showCovers(on: screens, package: package)
-        NSCursor.hide()
+        hideCursorIfNeeded()
         NSApp.activate()
+    }
+
+    private func hideCursorIfNeeded() {
+        guard isShowing, !cursorHidden else { return }
+        NSCursor.hide()
+        cursorHidden = true
+    }
+
+    private func showCursorIfNeeded() {
+        guard cursorHidden else { return }
+        NSCursor.unhide()
+        cursorHidden = false
+    }
+
+    private func handlePointerActivity() {
+        guard isShowing else { return }
+        showCursorIfNeeded()
+        cursorHideTask?.cancel()
+        cursorHideTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, let self, self.isShowing else { return }
+            self.hideCursorIfNeeded()
+        }
     }
 
     private static func displayID(for screen: NSScreen, index: Int) -> String {
@@ -365,6 +397,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             cover.isOpaque = true
             cover.hasShadow = false
             cover.hidesOnDeactivate = false
+            cover.acceptsMouseMovedEvents = true
             cover.animationBehavior = .none
             cover.setFrame(screen.frame, display: false)
             cover.level = .screenSaver
@@ -404,6 +437,8 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private func dismiss(restoreFocus: Bool) {
         guard isShowing else { return }
         isShowing = false
+        cursorHideTask?.cancel()
+        cursorHideTask = nil
         activeTopology = nil
         currentAnimation = nil
         pendingExitKey = nil
@@ -412,7 +447,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         renderer.stopAll()
         covers.forEach { $0.window.close() }
         covers.removeAll()
-        NSCursor.unhide()
+        showCursorIfNeeded()
         if let appNapActivity {
             ProcessInfo.processInfo.endActivity(appNapActivity)
             self.appNapActivity = nil
@@ -461,6 +496,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             Task { await monitor.stop() }
         }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         if let hotKey { UnregisterEventHotKey(hotKey.handle) }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
     }
