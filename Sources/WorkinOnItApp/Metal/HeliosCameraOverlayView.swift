@@ -55,19 +55,15 @@ final class HeliosCameraOverlayView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         let localSelf = superview.map { convert(point, from: $0) } ?? point
-        if !pillEffectView.isHidden {
-            let local = convert(localSelf, to: pillEffectView)
-            if pillEffectView.bounds.contains(local) {
-                return pillEffectView.hitTest(convert(local, to: pillEffectView.superview ?? self))
-            }
+        if !pillEffectView.isHidden, let hit = pillEffectView.hitTest(localSelf) {
+            return hit
         }
-        if !panelEffectView.isHidden {
-            let local = convert(localSelf, to: panelEffectView)
-            if panelEffectView.bounds.contains(local) {
-                return panelEffectView.hitTest(convert(local, to: panelEffectView.superview ?? self))
-            }
+        if !panelEffectView.isHidden, let hit = panelEffectView.hitTest(localSelf) {
+            return hit
         }
         // Let canvas drag-orbit & scroll-zoom pass directly through to HeliosMetalView
         return nil
@@ -232,6 +228,7 @@ final class HeliosCameraOverlayView: NSView {
 
         let pillBtn = NSButton(title: "视角", target: self, action: #selector(expandPanel))
         pillBtn.isBordered = false
+        pillBtn.alignment = .center
         pillBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         pillBtn.contentTintColor = NSColor(white: 0.94, alpha: 0.86)
         pillBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -311,10 +308,12 @@ final class HeliosCameraOverlayView: NSView {
         addSubview(panelEffectView)
 
         NSLayoutConstraint.activate([
-            pillBtn.topAnchor.constraint(equalTo: pillEffectView.topAnchor, constant: 6),
-            pillBtn.bottomAnchor.constraint(equalTo: pillEffectView.bottomAnchor, constant: -6),
-            pillBtn.leadingAnchor.constraint(equalTo: pillEffectView.leadingAnchor, constant: 13),
-            pillBtn.trailingAnchor.constraint(equalTo: pillEffectView.trailingAnchor, constant: -13),
+            pillBtn.topAnchor.constraint(equalTo: pillEffectView.topAnchor),
+            pillBtn.bottomAnchor.constraint(equalTo: pillEffectView.bottomAnchor),
+            pillBtn.leadingAnchor.constraint(equalTo: pillEffectView.leadingAnchor),
+            pillBtn.trailingAnchor.constraint(equalTo: pillEffectView.trailingAnchor),
+            pillBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 58),
+            pillBtn.heightAnchor.constraint(equalToConstant: 30),
 
             pillEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
             pillEffectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
