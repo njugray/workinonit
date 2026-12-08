@@ -167,7 +167,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        guard !isInvalidated else { return }
+        guard !isInvalidated, Int(size.width) >= 16, Int(size.height) >= 16 else { return }
         _ = renderTargets?.ensureSize(
             device: engine.device,
             width: Int(size.width),

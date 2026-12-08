@@ -35,6 +35,38 @@ struct BloomUniforms {
     var texelAndParams: SIMD4<Float>
 }
 
+/// Strictly nonisolated triple-buffering frame slot counter.
+/// Keeping `addCompletedHandler` registration outside any `@MainActor` context ensures
+/// Swift 6 never injects a MainActor queue assertion into Metal's completion queue.
+private final class HeliosFrameSlotGate: Sendable {
+    private let inflightLock = OSAllocatedUnfairLock(initialState: 0)
+    private let limit: Int
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func tryAcquire() -> Bool {
+        inflightLock.withLock { count in
+            guard count < limit else { return false }
+            count += 1
+            return true
+        }
+    }
+
+    func release() {
+        inflightLock.withLock { count in
+            count = max(0, count - 1)
+        }
+    }
+
+    func attachRelease(to commandBuffer: MTLCommandBuffer) {
+        commandBuffer.addCompletedHandler { [self] _ in
+            self.release()
+        }
+    }
+}
+
 /// Shared render targets owned per display `HeliosMetalView`, rebuilt automatically on resize or invalidation.
 @MainActor
 final class HeliosViewRenderTargets {
@@ -52,7 +84,7 @@ final class HeliosViewRenderTargets {
     var sceneHDR: MTLTexture?
     var bloomMips: [MTLTexture] = []
 
-    private let inflightLock = OSAllocatedUnfairLock(initialState: 0)
+    private let slotGate = HeliosFrameSlotGate(limit: HeliosViewRenderTargets.maxInflightFrames)
     private var ringIndex = 0
     let segmentBuffers: [MTLBuffer]
     let vesselBuffers: [MTLBuffer]
@@ -79,17 +111,15 @@ final class HeliosViewRenderTargets {
     }
 
     nonisolated func tryAcquireFrameSlot() -> Bool {
-        inflightLock.withLock { count in
-            guard count < Self.maxInflightFrames else { return false }
-            count += 1
-            return true
-        }
+        slotGate.tryAcquire()
     }
 
     nonisolated func releaseFrameSlot() {
-        inflightLock.withLock { count in
-            count = max(0, count - 1)
-        }
+        slotGate.release()
+    }
+
+    nonisolated func attachFrameCompletion(to commandBuffer: MTLCommandBuffer) {
+        slotGate.attachRelease(to: commandBuffer)
     }
 
     func nextFrameBuffers() -> (segmentBuffer: MTLBuffer, vesselBuffer: MTLBuffer) {
@@ -99,8 +129,17 @@ final class HeliosViewRenderTargets {
     }
 
     func ensureSize(device: MTLDevice, width: Int, height: Int, sampleCount: Int) -> Bool {
-        let w = max(1, min(width, 4096))
-        let h = max(1, min(height, 4096))
+        let maxDim = 4096
+        let w: Int
+        let h: Int
+        if width > maxDim || height > maxDim {
+            let scale = Double(maxDim) / Double(max(width, height))
+            w = max(1, Int((Double(width) * scale).rounded()))
+            h = max(1, Int((Double(height) * scale).rounded()))
+        } else {
+            w = max(1, width)
+            h = max(1, height)
+        }
         if w == self.width, h == self.height, sampleCount == self.sampleCount, sceneHDR != nil {
             return true
         }
@@ -385,6 +424,9 @@ final class HeliosMetalEngine {
               targets.bloomMips.count == HeliosViewRenderTargets.bloomMipCount
         else { return [] }
 
+        let targetW = sceneHDR.width
+        let targetH = sceneHDR.height
+
         // Synchronize triple-buffered dynamic buffers without blocking MainActor
         guard targets.tryAcquireFrameSlot() else { return [] }
 
@@ -396,9 +438,7 @@ final class HeliosMetalEngine {
             return []
         }
         commandBuffer.label = "Helios Frame"
-        commandBuffer.addCompletedHandler { _ in
-            targets.releaseFrameSlot()
-        }
+        targets.attachFrameCompletion(to: commandBuffer)
 
         let isMulti = topology.count > 1
         let layout = isMulti ? SolarSystemLayout.multiDisplay : SolarSystemLayout.singleDisplay
@@ -450,7 +490,7 @@ final class HeliosMetalEngine {
         let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
         let up = simd_cross(right, forward)
 
-        let pointsToPixels = Float(max(1.0, Double(pxW) / max(Double(boundsSize.width), 1.0)))
+        let pointsToPixels = Float(max(1.0, Double(targetW) / max(Double(boundsSize.width), 1.0)))
         var frameUniforms = FrameUniforms(
             viewProj: viewProj,
             invViewProj: invViewProj,
@@ -458,7 +498,7 @@ final class HeliosMetalEngine {
             cameraRightFov: SIMD4<Float>(right.x, right.y, right.z, tan(fovY * 0.5)),
             cameraUpAspect: SIMD4<Float>(up.x, up.y, up.z, 1.0),
             cameraForwardSun: SIMD4<Float>(forward.x, forward.y, forward.z, layout.sunRadius),
-            viewportInfo: SIMD4<Float>(Float(pxW), Float(pxH), pointsToPixels, 0),
+            viewportInfo: SIMD4<Float>(Float(targetW), Float(targetH), pointsToPixels, 0),
             projScale: SIMD4<Float>(projMat.columns.0.x, projMat.columns.1.y, nearZ, farZ),
             atmosphereParams: SIMD4<Float>(layout.beltRadius, layout.beltWidth, layout.kuiperRadius, layout.kuiperWidth),
             toneParams: SIMD4<Float>(
@@ -504,7 +544,7 @@ final class HeliosMetalEngine {
 
         if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) {
             enc.label = "Helios HDR Scene"
-            enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(pxW), height: Double(pxH), znear: 0, zfar: 1))
+            enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(targetW), height: Double(targetH), znear: 0, zfar: 1))
             enc.setFrontFacing(.counterClockwise)
             enc.setVertexBytes(&frameUniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             enc.setFragmentBytes(&frameUniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -754,7 +794,7 @@ final class HeliosMetalEngine {
                 target: targets.bloomMips[0],
                 source: sceneHDR,
                 loadAction: .dontCare,
-                srcSize: SIMD2<Int>(pxW, pxH),
+                srcSize: SIMD2<Int>(targetW, targetH),
                 threshold: 0.90,
                 knee: 0.45
             )
@@ -803,8 +843,10 @@ final class HeliosMetalEngine {
         if let compPSO = compositePSO,
            let enc = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDesc) {
             enc.label = "Helios Final Composite"
+            let drawableW = drawable.texture.width
+            let drawableH = drawable.texture.height
+            enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(drawableW), height: Double(drawableH), znear: 0, zfar: 1))
             enc.setRenderPipelineState(compPSO)
-            enc.setDepthStencilState(depthDisabledState)
             enc.setCullMode(.none)
             enc.setFragmentBytes(&frameUniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             enc.setFragmentTexture(sceneHDR, index: 0)
@@ -1145,7 +1187,6 @@ final class HeliosMetalEngine {
         enc.label = label
         enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(target.width), height: Double(target.height), znear: 0, zfar: 1))
         enc.setRenderPipelineState(pipeline)
-        enc.setDepthStencilState(depthDisabledState)
         enc.setCullMode(.none)
 
         var u = BloomUniforms(texelAndParams: SIMD4<Float>(
