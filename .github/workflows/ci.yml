@@ -27,10 +27,10 @@ jobs:
           /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
           /usr/bin/codesign --verify --deep --strict "$PWD/.build/WorkinOnIt.app"
           test -d "$PWD/.build/WorkinOnIt.app/Contents/Frameworks/Sparkle.framework"
-          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/manifest.json"
-          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/orbits/index.html"
-          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/constellation/manifest.json"
-          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/constellation/index.html"
+          for theme in helios ink-tide chrono-atelier topographic-pulse orbits; do
+            test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/$theme/manifest.json"
+            test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/BuiltInAnimations/$theme/index.html"
+          done
 
       - name: Package app archive for testing
         run: |
