@@ -28,6 +28,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var appNapActivity: NSObjectProtocol?
     private var previousApplication: NSRunningApplication?
     private var covers: [(window: CoverWindow, surface: any AnimationSurface)] = []
+    private var activeTopology: DisplayTopology?
     private var currentAnimation: AnimationPackage?
     private var isShowing = false
 
@@ -353,6 +354,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             for: screens,
             preferredHeroDisplayID: preferences.preferredHeroDisplayID
         )
+        activeTopology = topology
         let themePrefs = preferences.themePreferences
 
         covers = zip(screens, topology.items).map { screen, geometry in
@@ -402,6 +404,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private func dismiss(restoreFocus: Bool) {
         guard isShowing else { return }
         isShowing = false
+        activeTopology = nil
         currentAnimation = nil
         pendingExitKey = nil
         let previous = previousApplication
@@ -432,13 +435,20 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     @objc private func screensChanged() {
         settingsWindow?.refreshDisplayOptions()
         previewWindow?.handleScreensChanged()
-        guard let currentAnimation else { return }
+        guard isShowing, let currentAnimation else { return }
         let screens = NSScreen.screens
         if screens.isEmpty {
             dismiss(restoreFocus: true)
-        } else {
-            showCovers(on: screens, package: currentAnimation)
+            return
         }
+        let updatedTopology = Self.currentDisplayTopology(
+            for: screens,
+            preferredHeroDisplayID: preferences.preferredHeroDisplayID
+        )
+        // macOS can emit spurious screen parameter notifications shortly after entering fullscreen;
+        // avoid tearing down and reloading live WebViews when display geometry is unchanged.
+        guard updatedTopology != activeTopology else { return }
+        showCovers(on: screens, package: currentAnimation)
     }
 
     func applicationDidResignActive(_ notification: Notification) {

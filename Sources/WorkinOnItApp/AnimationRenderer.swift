@@ -258,12 +258,12 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         state = .ready(deliveredRevision: injectedRevision)
         errorLabel?.removeFromSuperview()
         errorLabel = nil
+        webView.isHidden = false
 
         if let pending = queuedPayload, pending.revision > injectedRevision {
-            drainQueueIfIdle(revealOnFinish: true)
+            drainQueueIfIdle()
         } else {
             queuedPayload = nil
-            webView.isHidden = false
         }
     }
 
@@ -317,11 +317,8 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
         }
     }
 
-    private func drainQueueIfIdle(revealOnFinish: Bool = false) {
-        guard !isPushing, let webView, let payload = queuedPayload else {
-            if revealOnFinish { webView?.isHidden = false }
-            return
-        }
+    private func drainQueueIfIdle() {
+        guard !isPushing, let webView, let payload = queuedPayload else { return }
         guard case .ready = state else { return }
         queuedPayload = nil
         isPushing = true
@@ -338,10 +335,9 @@ private final class AnimationView: NSView, AnimationSurface, WKNavigationDelegat
                 )
                 guard let self, case .ready = self.state else { return }
                 self.state = .ready(deliveredRevision: payload.revision)
-                if revealOnFinish { webView.isHidden = false }
                 self.drainQueueIfIdle()
             } catch {
-                if revealOnFinish { webView.isHidden = false }
+                // Keep view visible; next update will retry.
             }
         }
     }
