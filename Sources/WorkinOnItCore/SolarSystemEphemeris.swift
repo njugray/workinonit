@@ -220,32 +220,38 @@ public struct SolarSystemLayout: Sendable, Equatable {
     public init(isMultiDisplay: Bool) {
         self.isMultiDisplay = isMultiDisplay
         self.sunRadius = 0.140
+        let minR: Double
+        let maxR: Double
+        let gamma: Double
         if isMultiDisplay {
-            self.minOrbitRadius = 0.26
-            self.maxOrbitRadius = 2.22
-            self.powerLawGamma = 0.56
+            minR = 0.26
+            maxR = 2.22
+            gamma = 0.56
             self.beltRadius = 0.70
             self.beltWidth = 0.088
             self.kuiperRadius = 2.55
             self.kuiperWidth = 0.26
             self.baseCameraDistance = 4.75
         } else {
-            self.minOrbitRadius = 0.25
-            self.maxOrbitRadius = 1.50
-            self.powerLawGamma = 0.50
+            minR = 0.25
+            maxR = 1.50
+            gamma = 0.50
             self.beltRadius = 0.58
             self.beltWidth = 0.072
             self.kuiperRadius = 1.72
             self.kuiperWidth = 0.20
             self.baseCameraDistance = 4.25
         }
+        self.minOrbitRadius = minR
+        self.maxOrbitRadius = maxR
+        self.powerLawGamma = gamma
 
         let planets = PlanetBodyID.planets.map { PlanetOrbitalSpec.spec(for: $0) }
-        let minAU = pow(planets.first!.semiMajorAxisAU, powerLawGamma)
-        let maxAU = pow(planets.last!.semiMajorAxisAU, powerLawGamma)
+        let minAU = pow(planets.first!.semiMajorAxisAU, gamma)
+        let maxAU = pow(planets.last!.semiMajorAxisAU, gamma)
         var radii = planets.map { spec -> Float in
-            let t = (pow(spec.semiMajorAxisAU, powerLawGamma) - minAU) / (maxAU - minAU)
-            return Float(minOrbitRadius + (maxOrbitRadius - minOrbitRadius) * t)
+            let t = (pow(spec.semiMajorAxisAU, gamma) - minAU) / (maxAU - minAU)
+            return Float(minR + (maxR - minR) * t)
         }
         let earthR = PlanetOrbitalSpec.spec(for: .earth).visualRadius
         radii.append(max(earthR * 2.75, 0.070))
