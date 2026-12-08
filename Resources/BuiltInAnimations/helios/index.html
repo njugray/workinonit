@@ -313,16 +313,17 @@
       copilot: "Copilot"
     };
 
-    // NASA JPL Standish J2000.0 Mean Orbital Elements (offline, 1800-2050, < 0.5° heliocentric accuracy)
+    // Astronomically faithful size hierarchy (Moon 0.26x Earth, Mercury < Mars < Venus ≈ Earth < Neptune ≈ Uranus < Saturn < Jupiter < Sun)
+    // + AU power-law orbital spacing + NASA JPL Standish J2000.0 real-time heliocentric elements
     const PLANET_SPECS = [
-      { key: "mercury", orbit1: 0.20, orbitM: 0.22, r: 0.0115, spin: 0.035, fallback: "#9e968c", L0: 252.2509, n: 4.09233445, e: 0.20563, wbar:  77.4561 },
-      { key: "venus",   orbit1: 0.28, orbitM: 0.32, r: 0.0165, spin: -0.022, fallback: "#d9b88c", L0: 181.9798, n: 1.60213034, e: 0.00677, wbar: 131.5637 },
-      { key: "earth",   orbit1: 0.37, orbitM: 0.42, r: 0.0225, spin: 0.075, fallback: "#4c88c4", L0: 100.4664, n: 0.98560911, e: 0.01671, wbar: 102.9373 },
-      { key: "mars",    orbit1: 0.47, orbitM: 0.54, r: 0.0155, spin: 0.062, fallback: "#c46b46", L0: 355.4330, n: 0.52403295, e: 0.09340, wbar: 336.0602 },
-      { key: "jupiter", orbit1: 0.70, orbitM: 1.04, r: 0.0460, spin: 0.105, fallback: "#cfa47a", L0:  34.3515, n: 0.08309121, e: 0.04849, wbar:  14.3312 },
-      { key: "saturn",  orbit1: 0.94, orbitM: 1.44, r: 0.0380, spin: 0.085, fallback: "#dbc497", L0:  50.0774, n: 0.03345965, e: 0.05555, wbar:  93.0572 },
-      { key: "uranus",  orbit1: 1.14, orbitM: 1.72, r: 0.0255, spin: 0.055, fallback: "#8fd0d8", L0: 314.0550, n: 0.01173129, e: 0.04630, wbar: 173.0052 },
-      { key: "neptune", orbit1: 1.32, orbitM: 2.04, r: 0.0245, spin: 0.060, fallback: "#4c78c8", L0: 304.3487, n: 0.00598103, e: 0.00899, wbar:  48.1202 }
+      { key: "mercury", orbit1: 0.18, orbitM: 0.20, r: 0.0085, spin: 0.035, fallback: "#9e968c", L0: 252.2509, n: 4.09233445, e: 0.20563, wbar:  77.4561 },
+      { key: "venus",   orbit1: 0.25, orbitM: 0.29, r: 0.0175, spin: -0.022, fallback: "#d9b88c", L0: 181.9798, n: 1.60213034, e: 0.00677, wbar: 131.5637 },
+      { key: "earth",   orbit1: 0.33, orbitM: 0.38, r: 0.0185, spin: 0.075, fallback: "#4c88c4", L0: 100.4664, n: 0.98560911, e: 0.01671, wbar: 102.9373 },
+      { key: "mars",    orbit1: 0.43, orbitM: 0.50, r: 0.0115, spin: 0.062, fallback: "#c46b46", L0: 355.4330, n: 0.52403295, e: 0.09340, wbar: 336.0602 },
+      { key: "jupiter", orbit1: 0.74, orbitM: 1.06, r: 0.0540, spin: 0.105, fallback: "#cfa47a", L0:  34.3515, n: 0.08309121, e: 0.04849, wbar:  14.3312 },
+      { key: "saturn",  orbit1: 1.00, orbitM: 1.48, r: 0.0450, spin: 0.085, fallback: "#dbc497", L0:  50.0774, n: 0.03345965, e: 0.05555, wbar:  93.0572 },
+      { key: "uranus",  orbit1: 1.26, orbitM: 1.86, r: 0.0285, spin: 0.055, fallback: "#8fd0d8", L0: 314.0550, n: 0.01173129, e: 0.04630, wbar: 173.0052 },
+      { key: "neptune", orbit1: 1.50, orbitM: 2.24, r: 0.0275, spin: 0.060, fallback: "#4c78c8", L0: 304.3487, n: 0.00598103, e: 0.00899, wbar:  48.1202 }
     ];
 
     const MINING_SLOTS = [
@@ -388,8 +389,8 @@
       return {
         isMulti,
         pitchX: pitchRad,
-        beltRadius: isMulti ? 0.70 : 0.585,
-        beltWidth: isMulti ? 0.070 : 0.050
+        beltRadius: isMulti ? 0.68 : 0.56,
+        beltWidth: isMulti ? 0.068 : 0.048
       };
     }
 
@@ -1494,7 +1495,7 @@
       const sunX = hero.cx;
       const sunY = hero.y + hero.height * (hero.orientation === "portrait" ? 0.52 : 0.56);
       const sysScale = Math.min(hero.width * 0.72, hero.height * 1.16) * camCur.zoom;
-      const sunRadius = 0.094;
+      const sunRadius = 0.098;
 
       const rawRingN = eclipticVecTo3D(0.36, 0.893, 0.27, camYawRad, camPitchRad, dynamicRollZ);
       const rLen = Math.hypot(rawRingN[0], rawRingN[1], rawRingN[2]) || 1;
@@ -1521,11 +1522,11 @@
 
       const earthP = planetPos3D[2].p3;
       const moonAng = jplMoonAngle(wallMs) + camYawRad;
-      const moonOff = orbitPoint3D(0.044, moonAng, orbitParams.pitchX, dynamicRollZ);
+      const moonOff = orbitPoint3D(0.038, moonAng, orbitParams.pitchX, dynamicRollZ);
       planetVec4[8 * 4 + 0] = earthP[0] + moonOff[0];
       planetVec4[8 * 4 + 1] = earthP[1] + moonOff[1];
       planetVec4[8 * 4 + 2] = earthP[2] + moonOff[2];
-      planetVec4[8 * 4 + 3] = 0.0052;
+      planetVec4[8 * 4 + 3] = 0.0048;
       spinArr[8] = moonAng;
 
       const viewScaleX = cssW / Math.max(1, scr.width);
