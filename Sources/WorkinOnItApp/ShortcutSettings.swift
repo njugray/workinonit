@@ -167,6 +167,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
     private let heroDisplayPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let headlineField = NSTextField(string: "")
     private let autoUpdates = NSButton(checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
+    private let betaUpdates = NSButton(checkboxWithTitle: "Include Beta test builds", target: nil, action: nil)
     private let checkNow = NSButton(title: "Check Now", target: nil, action: nil)
     private let message = NSTextField(wrappingLabelWithString: "")
     private let versionDescription: String
@@ -186,7 +187,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         self.apply = apply
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 356),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 384),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -249,6 +250,8 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
 
         autoUpdates.target = self
         autoUpdates.action = #selector(toggleAutoUpdates)
+        betaUpdates.target = self
+        betaUpdates.action = #selector(toggleBetaUpdates)
         checkNow.target = self
         checkNow.action = #selector(checkForUpdatesNow)
         let reset = NSButton(title: "Reset to Defaults", target: self, action: #selector(resetPreferences))
@@ -286,6 +289,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
             reset,
             bottomDivider,
             updateRow,
+            betaUpdates,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -405,6 +409,10 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         updater?.automaticallyChecksForUpdates = autoUpdates.state == .on
     }
 
+    @objc private func toggleBetaUpdates() {
+        updater?.betaChannelEnabled = betaUpdates.state == .on
+    }
+
     @objc private func checkForUpdatesNow() {
         updater?.checkForUpdates()
     }
@@ -440,9 +448,12 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         let updatesEnabled = updater?.isConfigured ?? false
         autoUpdates.isEnabled = updatesEnabled
         autoUpdates.state = (updater?.automaticallyChecksForUpdates ?? false) ? .on : .off
+        betaUpdates.isEnabled = updatesEnabled
+        betaUpdates.state = (updater?.betaChannelEnabled ?? false) ? .on : .off
         checkNow.isEnabled = updatesEnabled
         let updateTip = updatesEnabled ? nil : "Auto-updates are enabled in signed release builds."
         autoUpdates.toolTip = updateTip
+        betaUpdates.toolTip = updateTip
         checkNow.toolTip = updateTip
 
         message.textColor = error == nil ? .secondaryLabelColor : .systemRed

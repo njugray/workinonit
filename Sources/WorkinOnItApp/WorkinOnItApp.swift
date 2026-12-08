@@ -292,7 +292,8 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             ? "Exit Screensaver (\(preferences.exit.title))"
             : "Start Screensaver (\(preferences.start.title))"
         if let version = updater?.availableVersion {
-            updateMenuItem?.title = "Update Available (v\(version))…"
+            let normalized = version.hasPrefix("v") ? String(version.dropFirst()) : version
+            updateMenuItem?.title = "Install Update (v\(normalized))…"
         } else {
             updateMenuItem?.title = "Check for Updates…"
         }

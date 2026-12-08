@@ -79,9 +79,17 @@ jobs:
           if [[ "$IS_PUBLIC_RELEASE" == "true" ]]; then
             ARCHIVE_NAME="WorkinOnIt-${RESOLVED_VERSION}-macos-arm64.zip"
             ARTIFACT_NAME="release-${TAG}"
+            APPCAST_NAME="appcast.xml"
+            SPARKLE_FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
+            APPCAST_TAG="$TAG"
+            APPCAST_DISPLAY_VERSION="$RESOLVED_VERSION"
           else
             ARCHIVE_NAME="WorkinOnIt-${RESOLVED_VERSION}-b${RESOLVED_BUILD}-macos-arm64.zip"
             ARTIFACT_NAME="workinonit-${RESOLVED_VERSION}-b${RESOLVED_BUILD}"
+            APPCAST_NAME="appcast-beta.xml"
+            SPARKLE_FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/beta-latest/appcast-beta.xml"
+            APPCAST_TAG="beta-latest"
+            APPCAST_DISPLAY_VERSION="${RESOLVED_VERSION}-b${RESOLVED_BUILD}"
           fi
 
           missing=()
@@ -99,7 +107,7 @@ jobs:
             exit 1
           fi
 
-          echo "Resolved release metadata: version=${RESOLVED_VERSION}, build=${RESOLVED_BUILD}, tag=${TAG}, public=${IS_PUBLIC_RELEASE}, archive=${ARCHIVE_NAME}, artifact=${ARTIFACT_NAME}"
+          echo "Resolved release metadata: version=${RESOLVED_VERSION}, build=${RESOLVED_BUILD}, tag=${TAG}, public=${IS_PUBLIC_RELEASE}, archive=${ARCHIVE_NAME}, artifact=${ARTIFACT_NAME}, appcast=${APPCAST_NAME}"
           {
             echo "tag=$TAG"
             echo "version=$RESOLVED_VERSION"
@@ -108,6 +116,10 @@ jobs:
             echo "artifact_name=$ARTIFACT_NAME"
             echo "is_public_release=$IS_PUBLIC_RELEASE"
             echo "sparkle_public_ed_key=$PUBLIC_KEY"
+            echo "appcast_name=$APPCAST_NAME"
+            echo "sparkle_feed_url=$SPARKLE_FEED_URL"
+            echo "appcast_tag=$APPCAST_TAG"
+            echo "appcast_display_version=$APPCAST_DISPLAY_VERSION"
           } >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
@@ -145,6 +157,7 @@ jobs:
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
           APP_BUILD: ${{ steps.meta.outputs.build }}
+          SPARKLE_FEED_URL: ${{ steps.meta.outputs.sparkle_feed_url }}
           SPARKLE_PUBLIC_ED_KEY: ${{ steps.meta.outputs.sparkle_public_ed_key }}
           SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
         run: |
@@ -178,8 +191,9 @@ jobs:
       - name: Package final release archive and generate Sparkle appcast
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          APP_VERSION: ${{ steps.meta.outputs.version }}
+          APPCAST_TAG: ${{ steps.meta.outputs.appcast_tag }}
+          APPCAST_NAME: ${{ steps.meta.outputs.appcast_name }}
+          APPCAST_DISPLAY_VERSION: ${{ steps.meta.outputs.appcast_display_version }}
           APP_BUILD: ${{ steps.meta.outputs.build }}
           ARCHIVE_NAME: ${{ steps.meta.outputs.archive_name }}
         run: |
@@ -212,16 +226,16 @@ jobs:
           fi
 
           python3 Scripts/generate-appcast.py \
-            --version "$APP_VERSION" \
+            --version "$APPCAST_DISPLAY_VERSION" \
             --build "$APP_BUILD" \
             --archive "$ARCHIVE_PATH" \
-            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ARCHIVE_NAME}" \
+            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${APPCAST_TAG}/${ARCHIVE_NAME}" \
             --ed-signature "$ED_SIG" \
             --min-system-version "14.0" \
-            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
-            --output "${RELEASE_DIR}/appcast.xml"
+            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${APPCAST_TAG}" \
+            --output "${RELEASE_DIR}/${APPCAST_NAME}"
 
-          cat "${RELEASE_DIR}/appcast.xml"
+          cat "${RELEASE_DIR}/${APPCAST_NAME}"
 
       - name: Publish GitHub Release
         if: ${{ steps.meta.outputs.is_public_release == 'true' }}
@@ -247,6 +261,59 @@ jobs:
               "${RELEASE_DIR}/appcast.xml" \
               --title "workin’ on it v${APP_VERSION}" \
               --generate-notes
+          fi
+
+      - name: Publish Beta Prerelease (Sparkle Auto-Update)
+        if: ${{ steps.meta.outputs.is_public_release == 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          APP_BUILD: ${{ steps.meta.outputs.build }}
+          ARCHIVE_NAME: ${{ steps.meta.outputs.archive_name }}
+          APPCAST_NAME: ${{ steps.meta.outputs.appcast_name }}
+          APPCAST_TAG: ${{ steps.meta.outputs.appcast_tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$PWD/.build/release-assets"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$APPCAST_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/${APPCAST_TAG}"
+
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          BETA_TITLE="workin’ on it Beta (v${APP_VERSION} b${APP_BUILD})"
+          BETA_NOTES="Rolling notarized test build for Sparkle Beta auto-updates (commit ${SHORT_SHA}, build ${APP_BUILD})."
+
+          if gh release view "$APPCAST_TAG" >/dev/null 2>&1; then
+            # Upload zip and sha256 first before swapping appcast-beta.xml atomically
+            gh release upload "$APPCAST_TAG" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
+              --clobber
+            gh release upload "$APPCAST_TAG" \
+              "${RELEASE_DIR}/${APPCAST_NAME}" \
+              --clobber
+
+            while IFS= read -r old_asset; do
+              [[ -z "$old_asset" ]] && continue
+              if [[ "$old_asset" != "$ARCHIVE_NAME" && "$old_asset" != "${ARCHIVE_NAME}.sha256" ]]; then
+                gh release delete-asset "$APPCAST_TAG" "$old_asset" -y || true
+              fi
+            done < <(gh release view "$APPCAST_TAG" --json assets --jq '.assets[].name | select(startswith("WorkinOnIt-"))')
+
+            gh release edit "$APPCAST_TAG" \
+              --prerelease \
+              --title "$BETA_TITLE" \
+              --notes "$BETA_NOTES"
+          else
+            gh release create "$APPCAST_TAG" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}" \
+              "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
+              "${RELEASE_DIR}/${APPCAST_NAME}" \
+              --prerelease \
+              --title "$BETA_TITLE" \
+              --notes "$BETA_NOTES"
           fi
 
       - name: Upload release artifacts to workflow run

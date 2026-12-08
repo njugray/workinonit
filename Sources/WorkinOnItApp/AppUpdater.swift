@@ -3,6 +3,22 @@ import Sparkle
 
 @MainActor
 final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
+    private nonisolated static let betaChannelDefaultsKey = "WorkinOnItBetaUpdateChannel"
+    private nonisolated static let stableFeedURL = "https://github.com/njugray/workinonit/releases/latest/download/appcast.xml"
+    private nonisolated static let betaFeedURL = "https://github.com/njugray/workinonit/releases/download/beta-latest/appcast-beta.xml"
+
+    private nonisolated static var defaultBetaChannel: Bool {
+        ((Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String) ?? "")
+            .contains("appcast-beta.xml")
+    }
+
+    private nonisolated static func resolvedBetaChannelEnabled() -> Bool {
+        if let stored = UserDefaults.standard.object(forKey: betaChannelDefaultsKey) as? Bool {
+            return stored
+        }
+        return defaultBetaChannel
+    }
+
     private var controller: SPUStandardUpdaterController?
     private let isScreensaverActive: () -> Bool
     private let onUpdateStateChange: () -> Void
@@ -13,7 +29,18 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDeleg
 
     var automaticallyChecksForUpdates: Bool {
         get { controller?.updater.automaticallyChecksForUpdates ?? false }
-        set { controller?.updater.automaticallyChecksForUpdates = newValue }
+        set {
+            controller?.updater.automaticallyChecksForUpdates = newValue
+            controller?.updater.automaticallyDownloadsUpdates = newValue
+        }
+    }
+
+    var betaChannelEnabled: Bool {
+        get { Self.resolvedBetaChannelEnabled() }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.betaChannelDefaultsKey)
+            controller?.updater.updateCheckInterval = newValue ? 3600 : 86400
+        }
     }
 
     init(
@@ -25,11 +52,16 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDeleg
         super.init()
 
         if Self.hasSparkleConfiguration() {
-            controller = SPUStandardUpdaterController(
+            let stdController = SPUStandardUpdaterController(
                 startingUpdater: true,
                 updaterDelegate: self,
                 userDriverDelegate: self
             )
+            stdController.updater.updateCheckInterval = Self.resolvedBetaChannelEnabled() ? 3600 : 86400
+            if stdController.updater.automaticallyChecksForUpdates {
+                stdController.updater.automaticallyDownloadsUpdates = true
+            }
+            self.controller = stdController
         }
     }
 
@@ -85,6 +117,10 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDeleg
     }
 
     // MARK: - SPUUpdaterDelegate
+
+    nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
+        Self.resolvedBetaChannelEnabled() ? Self.betaFeedURL : Self.stableFeedURL
+    }
 
     nonisolated func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         try MainActor.assumeIsolated {
