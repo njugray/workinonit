@@ -49,24 +49,25 @@ xcrun swift test
 
 Once launched, look for the sparkles icon in the menu bar. Choose **Start Screensaver** or press `⌃⌥⌘9` to enter fullscreen animation, and press it again (or your custom exit key from **Settings…**) to return.
 
-See [docs/custom-animations.md](docs/custom-animations.md) for creating custom animation packages and [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
+See [docs/custom-animations.md](docs/custom-animations.md) for creating custom animation packages, [docs/agent-passive-detection-research.md](docs/agent-passive-detection-research.md) for passive local AI agent detection notes, and [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
 
 ## Project Structure
 
 ```text
 .
-├── Package.swift                  # Swift 6 package manifest
+├── Package.swift                          # Swift 6 package manifest
 ├── Sources/
-│   ├── WorkinOnItCore/            # Package validation and library management
-│   └── WorkinOnItApp/             # macOS menu bar app, hotkeys, overlays, WebKit renderer
+│   ├── WorkinOnItCore/                    # Core models, ephemeris & passive agent parsers
+│   └── WorkinOnItApp/                     # macOS menu bar app, hotkeys, Metal renderer & FSEvents monitor
 ├── Resources/
-│   └── BuiltInAnimations/         # Built-in themes (Helios, Ink Tide, Chrono Atelier, Topographic Pulse, Orbits)
+│   └── BuiltInAnimations/                 # Built-in assets
 ├── Tests/
-│   └── WorkinOnItCoreTests/       # Core unit tests
+│   └── WorkinOnItCoreTests/               # Core unit tests
 ├── Scripts/
-│   └── build-app.sh               # Builds, bundles, and ad-hoc signs WorkinOnIt.app
+│   └── build-app.sh                       # Builds, bundles, and ad-hoc signs WorkinOnIt.app
 └── docs/
-    └── custom-animations.md       # Custom animation package guide
+    ├── agent-passive-detection-research.md # 47-agent macOS passive detection research & Wave 0-3 roadmap
+    └── custom-animations.md               # Custom animation package guide
 ```
 
 ## Trademarks & Disclaimer

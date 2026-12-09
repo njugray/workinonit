@@ -49,24 +49,25 @@ xcrun swift test
 
 启动后在菜单栏找到闪光图标，点击 **Start Screensaver** 或按 `⌃⌥⌘9` 进入全屏动画，再按一次（或在 **Settings…** 中设置的独立退出键）即可返回。
 
-自定义动画包说明见 [docs/custom-animations.md](docs/custom-animations.md)，贡献与开发规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+自定义动画包说明见 [docs/custom-animations.md](docs/custom-animations.md)，47 款 AI Agent 纯被动本地检测调研见 [docs/agent-passive-detection-research.md](docs/agent-passive-detection-research.md)，贡献与开发规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 目录结构
 
 ```text
 .
-├── Package.swift                  # Swift 6 包配置
+├── Package.swift                          # Swift 6 包配置
 ├── Sources/
-│   ├── WorkinOnItCore/            # 动画包校验与包库管理核心模块
-│   └── WorkinOnItApp/             # macOS 菜单栏应用、快捷键、多屏覆盖与 WebKit 渲染
+│   ├── WorkinOnItCore/                    # 核心状态模型、星历计算与纯被动日志/SQLite 解析器
+│   └── WorkinOnItApp/                     # macOS 菜单栏应用、快捷键、Metal 渲染器与 FSEvents 监听
 ├── Resources/
-│   └── BuiltInAnimations/         # 内置主题（Helios 曜阳星系 / Ink Tide 流体墨韵 / Chrono Atelier 机械天文仪 / Topographic Pulse 声波山脊 / Orbits）
+│   └── BuiltInAnimations/                 # 内置视觉资源
 ├── Tests/
-│   └── WorkinOnItCoreTests/       # 核心单元测试
+│   └── WorkinOnItCoreTests/               # 核心单元测试
 ├── Scripts/
-│   └── build-app.sh               # 构建、打包与本地签名脚本
+│   └── build-app.sh                       # 构建、打包与本地签名脚本
 └── docs/
-    └── custom-animations.md       # 自定义动画包制作指南
+    ├── agent-passive-detection-research.md # 47 款 Agent macOS 纯被动检测调研与 Wave 0-3 路线图
+    └── custom-animations.md               # 自定义动画包制作指南
 ```
 
 ## 商标与免责声明
