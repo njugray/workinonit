@@ -107,6 +107,46 @@ actor PassiveAgentMonitor {
         let zcodeDB: URL
         let clineDB: URL
         let minimaxDBs: [URL]
+        // Wave 2 + Wave 3 roots
+        let piSessions: URL
+        let ompSessions: [URL]
+        let ompOwners: URL
+        let gooseDB: URL
+        let kiroSessions: [URL]
+        let droidSessions: URL
+        let museSessions: URL
+        let grokSessions: URL
+        let grokActiveSessionsJSON: URL
+        let traeSessions: URL
+        let qoderProjects: URL
+        let qoderCNProjects: URL
+        let codebuddyProjects: URL
+        let continueSessions: URL
+        let devinDB: URL
+        let devinSessions: URL
+        let crushProjectsJSON: URL
+        let crushExplicitDB: URL?
+        let vibeUnifiedSessions: URL
+        let auggieSessions: URL
+        let rovodevSessions: URL
+        let hermesDB: URL
+        let hermesActiveSessionsJSON: URL
+        let codebuffProjects: URL
+        let openclaudeProjects: URL
+        let openclaudeSessions: URL
+        let reasonixProjects: URL
+        let primeDaemonWorkers: URL
+        let primeSessions: URL
+        let jcodeActivePIDs: URL
+        let jcodeStreamingPIDs: URL
+        let jcodeSessions: URL
+        let anteSessions: URL
+        let autohandActiveAgents: URL
+        let autohandSessions: URL
+        let commandcodeStatusDir: URL
+        let commandcodeProjects: URL
+        let openclawStateDB: URL
+        let openclawAgentsDir: URL
 
         static func defaultRoots(environment: [String: String] = ProcessInfo.processInfo.environment) -> MonitoredRoots {
             let home = FileManager.default.homeDirectoryForCurrentUser
@@ -240,6 +280,65 @@ actor PassiveAgentMonitor {
                 }
             }
 
+            // Wave 2 + Wave 3 paths
+            let piSessions = envURL("PI_CODING_AGENT_SESSION_DIR", env: environment)
+                ?? (envURL("PI_CODING_AGENT_DIR", env: environment) ?? home.appendingPathComponent(".pi/agent", isDirectory: true))
+                    .appendingPathComponent("sessions", isDirectory: true)
+
+            let ompPrimary = envURL("OMP_SESSION_DIR", env: environment)
+                ?? home.appendingPathComponent(".omp/agent/sessions", isDirectory: true)
+            let ompXDG = xdgData.appendingPathComponent("omp/sessions", isDirectory: true)
+            let ompSessions = deduplicatedURLs([ompPrimary, ompXDG])
+            let ompOwners = home.appendingPathComponent(".omp/run/session-owners", isDirectory: true)
+
+            let gooseDB: URL
+            if let gooseRoot = envURL("GOOSE_PATH_ROOT", env: environment) {
+                gooseDB = gooseRoot.appendingPathComponent("data/sessions/sessions.db")
+            } else {
+                gooseDB = xdgData.appendingPathComponent("goose/sessions/sessions.db")
+            }
+
+            let kiroDefault = home.appendingPathComponent(".kiro/sessions", isDirectory: true)
+            let kiroEnv = envURL("KIRO_HOME", env: environment)?.appendingPathComponent("sessions", isDirectory: true)
+            let kiroSessions = deduplicatedURLs([kiroDefault, kiroEnv].compactMap { $0 })
+
+            let droidBase = envURL("FACTORY_HOME_OVERRIDE", env: environment) ?? home
+            let droidSessions = droidBase.appendingPathComponent(".factory/sessions", isDirectory: true)
+
+            let museSessions = xdgData.appendingPathComponent("muse/sessions", isDirectory: true)
+
+            let grokBase = envURL("GROK_HOME", env: environment) ?? home.appendingPathComponent(".grok", isDirectory: true)
+            let grokSessions = grokBase.appendingPathComponent("sessions", isDirectory: true)
+            let grokActiveSessionsJSON = grokBase.appendingPathComponent("active_sessions.json")
+
+            let traeBase = envURL("TRAECLI_HOME", env: environment)
+                ?? envURL("TRAE_HOME", env: environment)
+                ?? home.appendingPathComponent(".trae/cli", isDirectory: true)
+            let traeSessions = traeBase.appendingPathComponent("sessions", isDirectory: true)
+
+            let qoderBase = envURL("QODER_HOME", env: environment) ?? home.appendingPathComponent(".qoder", isDirectory: true)
+            let qoderCNBase = envURL("QODER_CN_HOME", env: environment) ?? home.appendingPathComponent(".qoder-cn", isDirectory: true)
+            let codebuddyBase = envURL("CODEBUDDY_CONFIG_DIR", env: environment) ?? home.appendingPathComponent(".codebuddy", isDirectory: true)
+            let continueBase = envURL("CONTINUE_GLOBAL_DIR", env: environment) ?? home.appendingPathComponent(".continue", isDirectory: true)
+
+            let devinBase = envURL("DEVIN_SESSIONS_DIR", env: environment) ?? xdgData.appendingPathComponent("devin/cli", isDirectory: true)
+            let crushGlobal = envURL("CRUSH_GLOBAL_DATA", env: environment) ?? xdgData.appendingPathComponent("crush", isDirectory: true)
+            let crushExplicitDB = nonEmpty("CRUSH_DB", env: environment).map { URL(fileURLWithPath: expandTilde($0, home: home)) }
+
+            let vibeBase = envURL("VIBE_HOME", env: environment) ?? home.appendingPathComponent(".vibe", isDirectory: true)
+            let auggieBase = envURL("AUGMENT_HOME", env: environment) ?? home.appendingPathComponent(".augment", isDirectory: true)
+            let rovodevBase = envURL("ROVODEV_HOME", env: environment) ?? home.appendingPathComponent(".rovodev", isDirectory: true)
+            let hermesBase = envURL("HERMES_HOME", env: environment) ?? home.appendingPathComponent(".hermes", isDirectory: true)
+            let codebuffBase = envURL("MANICODE_HOME", env: environment) ?? home.appendingPathComponent(".config/manicode", isDirectory: true)
+            let openclaudeBase = envURL("OPENCLAUDE_CONFIG_DIR", env: environment) ?? home.appendingPathComponent(".openclaude", isDirectory: true)
+            let reasonixBase = envURL("REASONIX_HOME", env: environment) ?? home.appendingPathComponent(".reasonix", isDirectory: true)
+            let primeBase = envURL("PRIME_AGENT_CODING_AGENT_DIR", env: environment) ?? home.appendingPathComponent(".prime/agent", isDirectory: true)
+            let jcodeBase = envURL("JCODE_HOME", env: environment) ?? home.appendingPathComponent(".jcode", isDirectory: true)
+            let anteBase = envURL("ANTE_HOME", env: environment) ?? home.appendingPathComponent(".ante", isDirectory: true)
+            let autohandBase = envURL("AUTOHAND_HOME", env: environment) ?? home.appendingPathComponent(".autohand", isDirectory: true)
+            let commandcodeBase = envURL("COMMANDCODE_HOME", env: environment) ?? home.appendingPathComponent(".commandcode", isDirectory: true)
+            let openclawBase = envURL("OPENCLAW_STATE_DIR", env: environment) ?? home.appendingPathComponent(".openclaw", isDirectory: true)
+
             return MonitoredRoots(
                 claudeProjects: claudeBase.appendingPathComponent("projects", isDirectory: true),
                 claudeTeams: claudeBase.appendingPathComponent("teams", isDirectory: true),
@@ -258,8 +357,57 @@ actor PassiveAgentMonitor {
                 mimoDB: mimoDB,
                 zcodeDB: zcodeDB,
                 clineDB: clineDB,
-                minimaxDBs: minimaxDBs
+                minimaxDBs: minimaxDBs,
+                piSessions: piSessions,
+                ompSessions: ompSessions,
+                ompOwners: ompOwners,
+                gooseDB: gooseDB,
+                kiroSessions: kiroSessions,
+                droidSessions: droidSessions,
+                museSessions: museSessions,
+                grokSessions: grokSessions,
+                grokActiveSessionsJSON: grokActiveSessionsJSON,
+                traeSessions: traeSessions,
+                qoderProjects: qoderBase.appendingPathComponent("projects", isDirectory: true),
+                qoderCNProjects: qoderCNBase.appendingPathComponent("projects", isDirectory: true),
+                codebuddyProjects: codebuddyBase.appendingPathComponent("projects", isDirectory: true),
+                continueSessions: continueBase.appendingPathComponent("sessions", isDirectory: true),
+                devinDB: devinBase.appendingPathComponent("sessions.db"),
+                devinSessions: devinBase.appendingPathComponent("sessions", isDirectory: true),
+                crushProjectsJSON: crushGlobal.appendingPathComponent("projects.json"),
+                crushExplicitDB: crushExplicitDB,
+                vibeUnifiedSessions: vibeBase.appendingPathComponent("logs/session/unified", isDirectory: true),
+                auggieSessions: auggieBase.appendingPathComponent("sessions", isDirectory: true),
+                rovodevSessions: rovodevBase.appendingPathComponent("sessions", isDirectory: true),
+                hermesDB: hermesBase.appendingPathComponent("state.db"),
+                hermesActiveSessionsJSON: hermesBase.appendingPathComponent("runtime/active_sessions.json"),
+                codebuffProjects: codebuffBase.appendingPathComponent("projects", isDirectory: true),
+                openclaudeProjects: openclaudeBase.appendingPathComponent("projects", isDirectory: true),
+                openclaudeSessions: openclaudeBase.appendingPathComponent("sessions", isDirectory: true),
+                reasonixProjects: reasonixBase.appendingPathComponent("projects", isDirectory: true),
+                primeDaemonWorkers: primeBase.appendingPathComponent("daemon-workers", isDirectory: true),
+                primeSessions: primeBase.appendingPathComponent("sessions", isDirectory: true),
+                jcodeActivePIDs: jcodeBase.appendingPathComponent("active_pids", isDirectory: true),
+                jcodeStreamingPIDs: jcodeBase.appendingPathComponent("streaming_pids", isDirectory: true),
+                jcodeSessions: jcodeBase.appendingPathComponent("sessions", isDirectory: true),
+                anteSessions: anteBase.appendingPathComponent("sessions", isDirectory: true),
+                autohandActiveAgents: autohandBase.appendingPathComponent("active-agents", isDirectory: true),
+                autohandSessions: autohandBase.appendingPathComponent("sessions", isDirectory: true),
+                commandcodeStatusDir: commandcodeBase.appendingPathComponent("session-messages", isDirectory: true),
+                commandcodeProjects: commandcodeBase.appendingPathComponent("projects", isDirectory: true),
+                openclawStateDB: openclawBase.appendingPathComponent("state/openclaw.sqlite"),
+                openclawAgentsDir: openclawBase.appendingPathComponent("agents", isDirectory: true)
             )
+        }
+
+        private static func deduplicatedURLs(_ urls: [URL]) -> [URL] {
+            var seen: Set<String> = []
+            var out: [URL] = []
+            for url in urls {
+                let key = url.resolvingSymlinksInPath().standardizedFileURL.path
+                if seen.insert(key).inserted { out.append(url) }
+            }
+            return out
         }
 
         private static func nonEmpty(_ key: String, env: [String: String]) -> String? {
@@ -320,6 +468,9 @@ actor PassiveAgentMonitor {
     private var claudeTeamLeadByTeam: [String: String] = [:]
     private var claudeInboxProcessedCount: [URL: Int] = [:]
     private var qwenPIDRegistry: [URL: QwenActiveSessionRecord] = [:]
+    private var auxLivePIDOwners: [CanonicalSessionKey: Int32] = [:]
+    private var lastSnapshotSignature: [URL: String] = [:]
+    private var lastSnapshotModTime: [URL: Date] = [:]
 
     private var lastObservedDBModTime: [URL: Date] = [:]
     private var lastSQLiteSignature: [CanonicalSessionKey: String] = [:]
@@ -369,6 +520,7 @@ actor PassiveAgentMonitor {
         refreshSourcesAndWatcher()
         coldStartScan()
         pollSQLiteSources(now: .now, force: true, baselineOnly: true)
+        pollSnapshotAndAuxiliarySources(now: .now, baselineOnly: true)
         reconcileAndSweep(now: .now)
         emitIfChanged(now: .now, force: true)
 
@@ -398,6 +550,7 @@ actor PassiveAgentMonitor {
         refreshSourcesAndWatcher()
         refreshQwenPIDRegistry()
         pollSQLiteSources(now: now, force: false, baselineOnly: false)
+        pollSnapshotAndAuxiliarySources(now: now, baselineOnly: false)
         await pollOpenCodeService(now: now)
         guard isRunning else { return }
         let beforeWatermarks = voyageLedger.watermarks.count
@@ -476,6 +629,47 @@ actor PassiveAgentMonitor {
             watchDBDir(minimaxDB, marksTool: .minimax)
         }
 
+        // Wave 2 + Wave 3 directories & databases
+        watchDirIfExists(roots.piSessions, marksTool: .pi)
+        for dir in roots.ompSessions { watchDirIfExists(dir, marksTool: .omp) }
+        watchDirIfExists(roots.ompOwners, marksTool: nil)
+        watchDBDir(roots.gooseDB, marksTool: .goose)
+        for dir in roots.kiroSessions { watchDirIfExists(dir, marksTool: .kiro) }
+        watchDirIfExists(roots.droidSessions, marksTool: .droid)
+        watchDirIfExists(roots.museSessions, marksTool: .muse)
+        watchDirIfExists(roots.grokSessions, marksTool: .grok)
+        watchDirIfExists(roots.grokActiveSessionsJSON.deletingLastPathComponent(), marksTool: nil)
+        watchDirIfExists(roots.traeSessions, marksTool: .trae)
+        watchDirIfExists(roots.qoderProjects, marksTool: .qoder)
+        watchDirIfExists(roots.qoderCNProjects, marksTool: .qoder)
+        watchDirIfExists(roots.codebuddyProjects, marksTool: .codebuddy)
+        watchDirIfExists(roots.continueSessions, marksTool: .continuecli)
+        watchDBDir(roots.devinDB, marksTool: .devin)
+        watchDirIfExists(roots.devinSessions, marksTool: .devin)
+        for crushDB in discoveredCrushDBs() {
+            watchDBDir(crushDB, marksTool: .crush)
+        }
+        watchDirIfExists(roots.vibeUnifiedSessions, marksTool: .vibe)
+        watchDirIfExists(roots.auggieSessions, marksTool: .auggie)
+        watchDirIfExists(roots.rovodevSessions, marksTool: .rovodev)
+        watchDBDir(roots.hermesDB, marksTool: .hermes)
+        watchDirIfExists(roots.codebuffProjects, marksTool: .codebuff)
+        watchDirIfExists(roots.openclaudeProjects, marksTool: .openclaude)
+        watchDirIfExists(roots.openclaudeSessions, marksTool: .openclaude)
+        watchDirIfExists(roots.reasonixProjects, marksTool: .reasonix)
+        watchDirIfExists(roots.primeDaemonWorkers, marksTool: .primeagent)
+        watchDirIfExists(roots.primeSessions, marksTool: .primeagent)
+        watchDirIfExists(roots.jcodeActivePIDs, marksTool: .jcode)
+        watchDirIfExists(roots.jcodeStreamingPIDs, marksTool: .jcode)
+        watchDirIfExists(roots.jcodeSessions, marksTool: .jcode)
+        watchDirIfExists(roots.anteSessions, marksTool: .ante)
+        watchDirIfExists(roots.autohandActiveAgents, marksTool: .autohand)
+        watchDirIfExists(roots.autohandSessions, marksTool: .autohand)
+        watchDirIfExists(roots.commandcodeStatusDir, marksTool: .commandcode)
+        watchDirIfExists(roots.commandcodeProjects, marksTool: .commandcode)
+        watchDBDir(roots.openclawStateDB, marksTool: .openclaw)
+        watchDirIfExists(roots.openclawAgentsDir, marksTool: nil)
+
         let sortedTools = configuredTools.sorted { $0.rawValue < $1.rawValue }
         let items = sortedTools.map { tool in
             CollectorSourceItem(
@@ -517,6 +711,32 @@ actor PassiveAgentMonitor {
         recentFiles.append(contentsOf: findRecentJSONL(in: roots.kimiLegacySessions, since: cutoff, maxDepth: 4))
         recentFiles.append(contentsOf: findRecentJSONL(in: roots.cursorProjects, since: cutoff, maxDepth: 6))
 
+        // Wave 2 + Wave 3 JSONL cold start
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.piSessions, since: cutoff, maxDepth: 4))
+        for dir in roots.ompSessions {
+            recentFiles.append(contentsOf: findRecentJSONL(in: dir, since: cutoff, maxDepth: 4))
+        }
+        for dir in roots.kiroSessions {
+            recentFiles.append(contentsOf: findRecentJSONL(in: dir, since: cutoff, maxDepth: 4))
+        }
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.droidSessions, since: cutoff, maxDepth: 4))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.museSessions, since: cutoff, maxDepth: 6))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.grokSessions, since: cutoff, maxDepth: 4))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.traeSessions, since: cutoff, maxDepth: 5))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.qoderProjects, since: cutoff, maxDepth: 5))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.qoderCNProjects, since: cutoff, maxDepth: 5))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.codebuddyProjects, since: cutoff, maxDepth: 5))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.devinSessions, since: cutoff, maxDepth: 4))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.vibeUnifiedSessions, since: cutoff, maxDepth: 3))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.auggieSessions, since: cutoff, maxDepth: 4))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.openclaudeProjects, since: cutoff, maxDepth: 5))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.reasonixProjects, since: cutoff, maxDepth: 5))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.primeDaemonWorkers, since: cutoff, maxDepth: 4))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.primeSessions, since: cutoff, maxDepth: 3))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.jcodeSessions, since: cutoff, maxDepth: 3))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.anteSessions, since: cutoff, maxDepth: 3))
+        recentFiles.append(contentsOf: findRecentJSONL(in: roots.commandcodeProjects, since: cutoff, maxDepth: 5))
+
         for fileURL in recentFiles {
             ingestFile(fileURL, now: now, baselineOnly: true)
         }
@@ -527,6 +747,7 @@ actor PassiveAgentMonitor {
         let now = Date.now
         var touched = false
         var shouldPollSQLite = false
+        var shouldPollAux = false
         var shouldRefreshQwenPIDs = false
 
         let claudeTeamsPrefix = standardizedPrefix(roots.claudeTeams)
@@ -561,6 +782,12 @@ actor PassiveAgentMonitor {
                 continue
             }
 
+            if path.hasSuffix(".json") || path.hasPrefix(standardizedPrefix(roots.jcodeActivePIDs))
+                || path.hasPrefix(standardizedPrefix(roots.jcodeStreamingPIDs))
+                || path.hasPrefix(standardizedPrefix(roots.ompOwners)) {
+                shouldPollAux = true
+            }
+
             guard isSupportedLogFile(url) else { continue }
             if ingestFile(url, now: now) {
                 touched = true
@@ -572,6 +799,11 @@ actor PassiveAgentMonitor {
         }
         if shouldPollSQLite {
             if pollSQLiteSources(now: now, force: false) {
+                touched = true
+            }
+        }
+        if shouldPollAux {
+            if pollSnapshotAndAuxiliarySources(now: now, baselineOnly: false) {
                 touched = true
             }
         }
@@ -802,8 +1034,9 @@ actor PassiveAgentMonitor {
                 event = CursorTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTime)
                 tokenSample = nil
             } else {
-                event = nil
-                tokenSample = nil
+                let wave2 = parseWave2JSONLLine(line: line, fileURL: standardized, fallbackTimestamp: fallbackTime)
+                event = wave2.event
+                tokenSample = wave2.tokenSample
             }
 
             if let event {
@@ -817,6 +1050,144 @@ actor PassiveAgentMonitor {
         }
 
         return ingestedAny
+    }
+
+    private func parseWave2JSONLLine(
+        line: String,
+        fileURL standardized: URL,
+        fallbackTimestamp: Date
+    ) -> (event: RawAgentEvent?, tokenSample: TokenUsageSample?) {
+        let path = standardized.path
+        if path.hasPrefix(standardizedPrefix(roots.piSessions)) {
+            return (
+                PiFamilyJSONLParser.parse(line: line, fileURL: standardized, tool: .pi, fallbackTimestamp: fallbackTimestamp),
+                PiFamilyJSONLParser.parseTokenUsage(line: line, fileURL: standardized, tool: .pi, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if roots.ompSessions.contains(where: { path.hasPrefix(standardizedPrefix($0)) }) {
+            return (
+                PiFamilyJSONLParser.parse(line: line, fileURL: standardized, tool: .omp, fallbackTimestamp: fallbackTimestamp),
+                PiFamilyJSONLParser.parseTokenUsage(line: line, fileURL: standardized, tool: .omp, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if roots.kiroSessions.contains(where: { path.hasPrefix(standardizedPrefix($0)) }) {
+            return (
+                KiroCLIParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                KiroCLIParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.droidSessions)) {
+            return (FactoryDroidParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp), nil)
+        }
+        if path.hasPrefix(standardizedPrefix(roots.museSessions)) {
+            return (
+                MuseCodeParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                MuseCodeParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.grokSessions)) {
+            let name = standardized.lastPathComponent
+            if name == "updates.jsonl" {
+                return (nil, GrokBuildParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp))
+            }
+            return (
+                GrokBuildParser.parseEventLine(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                GrokBuildParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.traeSessions)) {
+            let parsed = CodexRolloutParser.parse(
+                line: line,
+                fileURL: standardized,
+                knownSessionID: codexKnownSessionID[standardized],
+                knownSurface: codexKnownSurface[standardized] ?? .cli,
+                fallbackTimestamp: fallbackTimestamp,
+                tool: .trae
+            )
+            if let parsed {
+                codexKnownSessionID[standardized] = parsed.key.nativeSessionID
+                if parsed.surface != .unknown { codexKnownSurface[standardized] = parsed.surface }
+            }
+            let usage = CodexRolloutParser.parseTokenUsage(
+                line: line,
+                fileURL: standardized,
+                knownSessionID: codexKnownSessionID[standardized],
+                fallbackTimestamp: fallbackTimestamp,
+                tool: .trae
+            )
+            return (parsed, usage)
+        }
+        if path.hasPrefix(standardizedPrefix(roots.qoderProjects)) {
+            return (
+                ClaudeTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .qoder),
+                ClaudeTranscriptParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .qoder, inputIncludesCacheRead: false)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.qoderCNProjects)) {
+            return (
+                ClaudeTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .qoder),
+                ClaudeTranscriptParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .qoder, inputIncludesCacheRead: true)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.codebuddyProjects)) {
+            return (
+                CodeBuddyParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                CodeBuddyParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.devinSessions)) {
+            return (
+                DevinJSONLParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                DevinJSONLParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.vibeUnifiedSessions)) {
+            return (MistralVibeParser.parseToolCallLine(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp), nil)
+        }
+        if path.hasPrefix(standardizedPrefix(roots.auggieSessions)) {
+            return (
+                PiFamilyJSONLParser.parse(line: line, fileURL: standardized, tool: .auggie, fallbackTimestamp: fallbackTimestamp),
+                PiFamilyJSONLParser.parseTokenUsage(line: line, fileURL: standardized, tool: .auggie, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.openclaudeProjects)) {
+            return (
+                ClaudeTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .openclaude),
+                ClaudeTranscriptParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .openclaude)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.reasonixProjects)) {
+            return (
+                ReasonixParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                ReasonixParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.primeDaemonWorkers))
+            || path.hasPrefix(standardizedPrefix(roots.primeSessions)) {
+            return (
+                PrimeAgentParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                PrimeAgentParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.jcodeSessions)) {
+            return (
+                JcodeParser.parseJournalLine(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                JcodeParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.anteSessions)) {
+            return (
+                AnteParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp),
+                AnteParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp)
+            )
+        }
+        if path.hasPrefix(standardizedPrefix(roots.commandcodeProjects)) {
+            return (
+                ClaudeTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .commandcode),
+                ClaudeTranscriptParser.parseTokenUsage(line: line, fileURL: standardized, fallbackTimestamp: fallbackTimestamp, tool: .commandcode)
+            )
+        }
+        return (nil, nil)
     }
 
     // MARK: - SQLite WAL Polling
@@ -861,13 +1232,16 @@ actor PassiveAgentMonitor {
             }
         }
 
-        // 2. OpenCode SQLite family
-        let openCodeFamilyDBs: [(URL, AgentToolKind)] = [
+        // 2. OpenCode SQLite family (+ Charm Crush discovered project DBs)
+        var openCodeFamilyDBs: [(URL, AgentToolKind)] = [
             (roots.opencodeDB, .opencode),
             (roots.kiloDB, .kilocode),
             (roots.mimoDB, .mimocode),
             (roots.zcodeDB, .zcode),
         ]
+        for crushDB in discoveredCrushDBs() {
+            openCodeFamilyDBs.append((crushDB, .crush))
+        }
 
         for (rawDBURL, tool) in openCodeFamilyDBs {
             if pollOpenCodeFamilyDB(rawDBURL, tool: tool, cutoff: cutoff, now: now, force: force, baselineOnly: baselineOnly) {
@@ -910,6 +1284,312 @@ actor PassiveAgentMonitor {
                     pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
                 )
                 for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+                    changed = true
+                }
+            }
+        }
+
+        // 5. Block Goose SQLite
+        let gooseURL = roots.gooseDB.resolvingSymlinksInPath().standardizedFileURL
+        if fm.fileExists(atPath: gooseURL.path) {
+            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: gooseURL)
+            if force || mod != lastObservedDBModTime[gooseURL] {
+                if let mod { lastObservedDBModTime[gooseURL] = mod }
+                for obs in GooseSQLiteReader.readObservations(dbURL: gooseURL, since: cutoff, now: now)
+                    where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+                    changed = true
+                }
+            }
+        }
+
+        // 6. Nous Hermes SQLite + PID active_sessions.json
+        let hermesURL = roots.hermesDB.resolvingSymlinksInPath().standardizedFileURL
+        if fm.fileExists(atPath: hermesURL.path) {
+            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: hermesURL)
+            if force || mod != lastObservedDBModTime[hermesURL] {
+                if let mod { lastObservedDBModTime[hermesURL] = mod }
+                let activePIDs = (try? Data(contentsOf: roots.hermesActiveSessionsJSON))
+                    .map(HermesSQLiteReader.parseActivePIDs(data:)) ?? [:]
+                let observations = HermesSQLiteReader.readObservations(
+                    dbURL: hermesURL,
+                    activePIDs: activePIDs,
+                    since: cutoff,
+                    now: now,
+                    pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                )
+                for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+                    changed = true
+                }
+            }
+        }
+
+        // 7. Cognition Devin CLI SQLite
+        let devinURL = roots.devinDB.resolvingSymlinksInPath().standardizedFileURL
+        if fm.fileExists(atPath: devinURL.path) {
+            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: devinURL)
+            if force || mod != lastObservedDBModTime[devinURL] {
+                if let mod { lastObservedDBModTime[devinURL] = mod }
+                for obs in DevinSQLiteReader.readObservations(dbURL: devinURL, since: cutoff, now: now)
+                    where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+                    changed = true
+                }
+            }
+        }
+
+        // 8. OpenClaw state + agent SQLite DBs (read-only metadata & operator_approvals)
+        let openclawStateURL = roots.openclawStateDB.resolvingSymlinksInPath().standardizedFileURL
+        if fm.fileExists(atPath: openclawStateURL.path) {
+            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: openclawStateURL)
+            if force || mod != lastObservedDBModTime[openclawStateURL] {
+                if let mod { lastObservedDBModTime[openclawStateURL] = mod }
+                for obs in OpenClawSQLiteReader.readApprovalObservations(stateDBURL: openclawStateURL, since: cutoff, now: now)
+                    where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+                    changed = true
+                }
+            }
+        }
+        if fm.fileExists(atPath: roots.openclawAgentsDir.path),
+           let agentDirs = try? fm.contentsOfDirectory(at: roots.openclawAgentsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for agentDir in agentDirs {
+                let dbURL = agentDir.appendingPathComponent("agent/openclaw-agent.sqlite").resolvingSymlinksInPath().standardizedFileURL
+                guard fm.fileExists(atPath: dbURL.path) else { continue }
+                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: dbURL)
+                if force || mod != lastObservedDBModTime[dbURL] {
+                    if let mod { lastObservedDBModTime[dbURL] = mod }
+                    for obs in OpenClawSQLiteReader.readAgentObservations(agentDBURL: dbURL, since: cutoff, now: now)
+                        where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        return changed
+    }
+
+    private func discoveredCrushDBs() -> [URL] {
+        var dbs: [URL] = []
+        if let explicit = roots.crushExplicitDB {
+            dbs.append(explicit)
+        }
+        if FileManager.default.fileExists(atPath: roots.crushProjectsJSON.path) {
+            dbs.append(contentsOf: CrushProjectsDiscovery.discoverDatabaseURLs(fromProjectsJSON: roots.crushProjectsJSON))
+        }
+        return dbs
+    }
+
+    // MARK: - Wave 2 + Wave 3 Snapshot JSONs & PID Registries
+
+    @discardableResult
+    private func pollSnapshotAndAuxiliarySources(now: Date, baselineOnly: Bool) -> Bool {
+        let fm = FileManager.default
+        let cutoff = now.addingTimeInterval(-Self.coldStartLookback)
+        var changed = false
+
+        func readIfChanged(_ url: URL) -> (data: Data, mod: Date)? {
+            let std = url.resolvingSymlinksInPath().standardizedFileURL
+            guard let mod = modificationDate(of: std), mod >= cutoff else { return nil }
+            if lastSnapshotModTime[std] == mod { return nil }
+            guard let data = try? Data(contentsOf: std), !data.isEmpty else { return nil }
+            lastSnapshotModTime[std] = mod
+            return (data, mod)
+        }
+
+        func ingestSnapshot(_ obs: SnapshotSessionObservation, for url: URL) {
+            let std = url.resolvingSymlinksInPath().standardizedFileURL
+            if let token = obs.tokenUsage, recordTokenUsage(token, baselineOnly: baselineOnly) {
+                changed = true
+            }
+            if lastSnapshotSignature[std] != obs.signature {
+                lastSnapshotSignature[std] = obs.signature
+                tracker.ingest(obs.event)
+                changed = true
+            }
+        }
+
+        // 1. Continue CLI (~/.continue/sessions/<uuid>.json)
+        if fm.fileExists(atPath: roots.continueSessions.path),
+           let files = try? fm.contentsOfDirectory(at: roots.continueSessions, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for file in files where file.pathExtension == "json" {
+                if let (data, mod) = readIfChanged(file),
+                   let obs = ContinueSnapshotReader.parse(data: data, fileURL: file, fallbackTimestamp: mod) {
+                    ingestSnapshot(obs, for: file)
+                }
+            }
+        }
+
+        // 2. Atlassian Rovo Dev (~/.rovodev/sessions/<uuid>/{session_context,metadata}.json)
+        if fm.fileExists(atPath: roots.rovodevSessions.path),
+           let dirs = try? fm.contentsOfDirectory(at: roots.rovodevSessions, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for dir in dirs {
+                let ctxURL = dir.appendingPathComponent("session_context.json")
+                if let (data, mod) = readIfChanged(ctxURL),
+                   let obs = RovoDevSnapshotReader.parse(data: data, fileURL: ctxURL, fallbackTimestamp: mod) {
+                    ingestSnapshot(obs, for: ctxURL)
+                }
+                let metaURL = dir.appendingPathComponent("metadata.json")
+                if let (data, mod) = readIfChanged(metaURL),
+                   let obs = RovoDevSnapshotReader.parse(data: data, fileURL: metaURL, fallbackTimestamp: mod),
+                   let token = obs.tokenUsage,
+                   recordTokenUsage(token, baselineOnly: baselineOnly) {
+                    changed = true
+                }
+            }
+        }
+
+        // 3. Codebuff / Freebuff (~/.config/manicode/projects/<base>/chats/<id>/run-state.json)
+        if fm.fileExists(atPath: roots.codebuffProjects.path) {
+            for file in findRecentNamedFiles(in: roots.codebuffProjects, named: "run-state.json", since: cutoff, maxDepth: 4) {
+                if let (data, mod) = readIfChanged(file),
+                   let obs = CodebuffSnapshotReader.parseRunState(data: data, fileURL: file, fallbackTimestamp: mod) {
+                    ingestSnapshot(obs, for: file)
+                }
+            }
+        }
+
+        // 4. Augment Auggie 0.x legacy JSON snapshots (~/.augment/sessions/*.json)
+        if fm.fileExists(atPath: roots.auggieSessions.path),
+           let files = try? fm.contentsOfDirectory(at: roots.auggieSessions, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for file in files where file.pathExtension == "json" {
+                if let (data, mod) = readIfChanged(file),
+                   let obs = AuggieLegacySnapshotReader.parse(data: data, fileURL: file, fallbackTimestamp: mod) {
+                    ingestSnapshot(obs, for: file)
+                }
+            }
+        }
+
+        // 5. Factory Droid .settings.json cumulative token usage
+        if fm.fileExists(atPath: roots.droidSessions.path) {
+            for file in findRecentFilesWithSuffix(in: roots.droidSessions, suffix: ".settings.json", since: cutoff, maxDepth: 4) {
+                if let (data, mod) = readIfChanged(file) {
+                    let sid = file.lastPathComponent.replacingOccurrences(of: ".settings.json", with: "")
+                    if let sample = FactoryDroidParser.parseSettingsTokenUsage(data: data, sessionID: sid, timestamp: mod),
+                       recordTokenUsage(sample, baselineOnly: baselineOnly) {
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        // 6. Mistral Vibe meta.json token usage
+        if fm.fileExists(atPath: roots.vibeUnifiedSessions.path) {
+            for file in findRecentNamedFiles(in: roots.vibeUnifiedSessions, named: "meta.json", since: cutoff, maxDepth: 3) {
+                if let (data, mod) = readIfChanged(file) {
+                    let sid = file.deletingLastPathComponent().lastPathComponent
+                    if let sample = MistralVibeParser.parseMetaTokenUsage(data: data, sessionID: sid, timestamp: mod),
+                       recordTokenUsage(sample, baselineOnly: baselineOnly) {
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        // 7. OpenClaude real-time PID status JSONs (~/.openclaude/sessions/<pid>.json)
+        if fm.fileExists(atPath: roots.openclaudeSessions.path),
+           let files = try? fm.contentsOfDirectory(at: roots.openclaudeSessions, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for file in files where file.pathExtension == "json" {
+                if let (data, mod) = readIfChanged(file),
+                   let parsed = OpenClaudeStatusParser.parsePIDStatusJSON(
+                       data: data,
+                       fileURL: file,
+                       fallbackTimestamp: mod,
+                       pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                   ) {
+                    if let pid = parsed.pid { auxLivePIDOwners[parsed.event.key] = pid }
+                    let sig = "openclaude:\(parsed.event.kind):\(Int64(parsed.event.timestamp.timeIntervalSince1970 * 1000))"
+                    ingestSnapshot(SnapshotSessionObservation(event: parsed.event, signature: sig), for: file)
+                }
+            }
+        }
+
+        // 8. Autohand active-agents/*.json + sessions/*/metadata.json
+        if fm.fileExists(atPath: roots.autohandActiveAgents.path),
+           let files = try? fm.contentsOfDirectory(at: roots.autohandActiveAgents, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for file in files where file.pathExtension == "json" {
+                if let (data, mod) = readIfChanged(file),
+                   let obs = AutohandParser.parseActiveAgentJSON(
+                       data: data,
+                       fileURL: file,
+                       fallbackTimestamp: mod,
+                       pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                   ) {
+                    if let pid = obs.pid { auxLivePIDOwners[obs.event.key] = pid }
+                    let sig = "autohand:\(obs.event.kind):\(Int64(obs.event.timestamp.timeIntervalSince1970 * 1000))"
+                    ingestSnapshot(SnapshotSessionObservation(event: obs.event, signature: sig), for: file)
+                }
+            }
+        }
+        if fm.fileExists(atPath: roots.autohandSessions.path) {
+            for file in findRecentNamedFiles(in: roots.autohandSessions, named: "metadata.json", since: cutoff, maxDepth: 3) {
+                if let (data, mod) = readIfChanged(file) {
+                    let sid = file.deletingLastPathComponent().lastPathComponent
+                    if let sample = AutohandParser.parseMetadataTokenUsage(data: data, sessionID: sid, timestamp: mod),
+                       recordTokenUsage(sample, baselineOnly: baselineOnly) {
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        // 9. Command Code session-messages/<uuid>.json
+        if fm.fileExists(atPath: roots.commandcodeStatusDir.path),
+           let files = try? fm.contentsOfDirectory(at: roots.commandcodeStatusDir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for file in files where file.pathExtension == "json" {
+                if let (data, mod) = readIfChanged(file),
+                   let parsed = CommandCodeParser.parseSessionStatusJSON(
+                       data: data,
+                       fileURL: file,
+                       fallbackTimestamp: mod,
+                       pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                   ) {
+                    if let pid = parsed.pid { auxLivePIDOwners[parsed.event.key] = pid }
+                    let sig = "commandcode:\(parsed.event.kind):\(Int64(parsed.event.timestamp.timeIntervalSince1970 * 1000))"
+                    ingestSnapshot(SnapshotSessionObservation(event: parsed.event, signature: sig), for: file)
+                }
+            }
+        }
+
+        // 10. Live PID registries: Grok active_sessions.json, OMP session-owners, Jcode active_pids/streaming_pids
+        if fm.fileExists(atPath: roots.grokActiveSessionsJSON.path),
+           let data = try? Data(contentsOf: roots.grokActiveSessionsJSON) {
+            for rec in GrokBuildParser.parseActiveSessions(data: data) where ProcessLivenessWatchdog.isProcessAlive(rec.pid) {
+                auxLivePIDOwners[CanonicalSessionKey(tool: .grok, nativeSessionID: rec.sessionID)] = rec.pid
+            }
+        }
+        if fm.fileExists(atPath: roots.ompOwners.path),
+           let files = try? fm.contentsOfDirectory(at: roots.ompOwners, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for file in files {
+                if let data = try? Data(contentsOf: file),
+                   let pid = PiFamilyJSONLParser.parseOMPOwnerPID(data: data),
+                   ProcessLivenessWatchdog.isProcessAlive(pid) {
+                    let sid = file.deletingPathExtension().lastPathComponent
+                    auxLivePIDOwners[CanonicalSessionKey(tool: .omp, nativeSessionID: sid)] = pid
+                }
+            }
+        }
+        for (dir, isStreaming) in [(roots.jcodeStreamingPIDs, true), (roots.jcodeActivePIDs, false)] {
+            guard fm.fileExists(atPath: dir.path),
+                  let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            else { continue }
+            for file in files {
+                guard let pid = JcodeParser.parsePIDEntry(fileURL: file),
+                      ProcessLivenessWatchdog.isProcessAlive(pid)
+                else { continue }
+                let key = CanonicalSessionKey(tool: .jcode, nativeSessionID: "pid-\(pid)")
+                auxLivePIDOwners[key] = pid
+                let kind: RawEventKind = isStreaming ? .turnStarted : .sessionStarted
+                let sig = "jcode:\(pid):\(isStreaming)"
+                let std = file.resolvingSymlinksInPath().standardizedFileURL
+                if lastSnapshotSignature[std] != sig {
+                    lastSnapshotSignature[std] = sig
+                    tracker.ingest(RawAgentEvent(
+                        key: key,
+                        surface: .cli,
+                        kind: kind,
+                        timestamp: now,
+                        signalOrigin: .passive,
+                        hasLiveProcessHandle: true
+                    ))
                     changed = true
                 }
             }
@@ -1156,6 +1836,14 @@ actor PassiveAgentMonitor {
             }
         }
 
+        for (key, pid) in auxLivePIDOwners {
+            if ProcessLivenessWatchdog.isProcessAlive(pid) {
+                liveKeys.insert(key)
+            } else {
+                auxLivePIDOwners.removeValue(forKey: key)
+            }
+        }
+
         liveKeys.formUnion(openCodeServiceActiveKeys)
 
         tracker.reconcileLiveHandles(liveKeys: liveKeys, now: now)
@@ -1208,6 +1896,49 @@ actor PassiveAgentMonitor {
         if path.hasPrefix(standardizedPrefix(roots.cursorProjects)) {
             return path.contains("/agent-transcripts/")
         }
+        // Wave 2 + Wave 3 JSONL files
+        if path.hasPrefix(standardizedPrefix(roots.piSessions))
+            || roots.ompSessions.contains(where: { path.hasPrefix(standardizedPrefix($0)) })
+            || path.hasPrefix(standardizedPrefix(roots.droidSessions))
+            || path.hasPrefix(standardizedPrefix(roots.qoderProjects))
+            || path.hasPrefix(standardizedPrefix(roots.qoderCNProjects))
+            || path.hasPrefix(standardizedPrefix(roots.codebuddyProjects))
+            || path.hasPrefix(standardizedPrefix(roots.auggieSessions))
+            || path.hasPrefix(standardizedPrefix(roots.openclaudeProjects))
+            || path.hasPrefix(standardizedPrefix(roots.primeSessions))
+            || path.hasPrefix(standardizedPrefix(roots.commandcodeProjects)) {
+            return true
+        }
+        if roots.kiroSessions.contains(where: { path.hasPrefix(standardizedPrefix($0)) }) {
+            return name == "messages.jsonl" || path.contains("/cli/")
+        }
+        if path.hasPrefix(standardizedPrefix(roots.museSessions)) {
+            return name == "session.jsonl"
+        }
+        if path.hasPrefix(standardizedPrefix(roots.grokSessions)) {
+            return name == "events.jsonl" || name == "updates.jsonl"
+        }
+        if path.hasPrefix(standardizedPrefix(roots.traeSessions)) {
+            return name.hasPrefix("rollout-")
+        }
+        if path.hasPrefix(standardizedPrefix(roots.devinSessions)) {
+            return name == "log.jsonl"
+        }
+        if path.hasPrefix(standardizedPrefix(roots.vibeUnifiedSessions)) {
+            return name == "tool-calls.jsonl"
+        }
+        if path.hasPrefix(standardizedPrefix(roots.reasonixProjects)) {
+            return ReasonixParser.isSupportedSessionFile(name)
+        }
+        if path.hasPrefix(standardizedPrefix(roots.primeDaemonWorkers)) {
+            return name.hasSuffix(".recovery.jsonl")
+        }
+        if path.hasPrefix(standardizedPrefix(roots.jcodeSessions)) {
+            return name.hasSuffix(".journal.jsonl")
+        }
+        if path.hasPrefix(standardizedPrefix(roots.anteSessions)) {
+            return name == "events.jsonl"
+        }
         return false
     }
 
@@ -1239,6 +1970,48 @@ actor PassiveAgentMonitor {
             if isSupportedLogFile(standardized) {
                 results.append(standardized)
             }
+        }
+        return results
+    }
+
+    private func findRecentNamedFiles(in root: URL, named filename: String, since cutoff: Date, maxDepth: Int) -> [URL] {
+        findRecentMatchingFiles(in: root, since: cutoff, maxDepth: maxDepth) { $0.lastPathComponent == filename }
+    }
+
+    private func findRecentFilesWithSuffix(in root: URL, suffix: String, since cutoff: Date, maxDepth: Int) -> [URL] {
+        findRecentMatchingFiles(in: root, since: cutoff, maxDepth: maxDepth) { $0.lastPathComponent.hasSuffix(suffix) }
+    }
+
+    private func findRecentMatchingFiles(
+        in root: URL,
+        since cutoff: Date,
+        maxDepth: Int,
+        matches: (URL) -> Bool
+    ) -> [URL] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: root.path) else { return [] }
+        let rootDepth = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents.count
+        let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        var results: [URL] = []
+        for case let item as URL in enumerator {
+            let depth = item.resolvingSymlinksInPath().standardizedFileURL.pathComponents.count - rootDepth
+            if depth > maxDepth {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard matches(item) else { continue }
+            guard let values = try? item.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate,
+                  modified >= cutoff
+            else { continue }
+            results.append(item.resolvingSymlinksInPath().standardizedFileURL)
         }
         return results
     }

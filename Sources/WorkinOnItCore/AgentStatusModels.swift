@@ -159,6 +159,32 @@ public enum AgentToolKind: String, Codable, Sendable, Equatable, Hashable, CaseI
     case zcode
     case cline
     case minimax
+    case pi
+    case omp
+    case goose
+    case kiro
+    case droid
+    case muse
+    case grok
+    case trae
+    case qoder
+    case codebuddy
+    case continuecli
+    case devin
+    case crush
+    case vibe
+    case auggie
+    case rovodev
+    case hermes
+    case codebuff
+    case openclaude
+    case reasonix
+    case primeagent
+    case jcode
+    case ante
+    case autohand
+    case commandcode
+    case openclaw
     case custom
 
     public var defaultDisplayName: String {
@@ -178,6 +204,32 @@ public enum AgentToolKind: String, Codable, Sendable, Equatable, Hashable, CaseI
         case .zcode: "ZCode"
         case .cline: "Cline"
         case .minimax: "MiniMax Code"
+        case .pi: "Pi"
+        case .omp: "Oh My Pi"
+        case .goose: "Goose"
+        case .kiro: "Kiro CLI"
+        case .droid: "Factory Droid"
+        case .muse: "Muse Code"
+        case .grok: "Grok Build"
+        case .trae: "TRAE CLI"
+        case .qoder: "Qoder CLI"
+        case .codebuddy: "CodeBuddy"
+        case .continuecli: "Continue CLI"
+        case .devin: "Devin CLI"
+        case .crush: "Crush"
+        case .vibe: "Mistral Vibe"
+        case .auggie: "Auggie"
+        case .rovodev: "Rovo Dev"
+        case .hermes: "Hermes"
+        case .codebuff: "Codebuff"
+        case .openclaude: "OpenClaude"
+        case .reasonix: "Reasonix"
+        case .primeagent: "Prime Agent"
+        case .jcode: "Jcode"
+        case .ante: "Ante"
+        case .autohand: "Autohand"
+        case .commandcode: "Command Code"
+        case .openclaw: "OpenClaw"
         case .custom: "Agent"
         }
     }

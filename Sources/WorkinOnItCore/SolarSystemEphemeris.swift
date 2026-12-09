@@ -658,6 +658,32 @@ public enum AgentVesselMath {
         case .zcode: return srgbToLinear(142, 226, 152)
         case .cline: return srgbToLinear(186, 174, 240)
         case .minimax: return srgbToLinear(244, 116, 156)
+        case .pi: return srgbToLinear(236, 198, 118)
+        case .omp: return srgbToLinear(242, 168, 146)
+        case .goose: return srgbToLinear(154, 214, 232)
+        case .kiro: return srgbToLinear(176, 152, 246)
+        case .droid: return srgbToLinear(238, 142, 118)
+        case .muse: return srgbToLinear(132, 192, 248)
+        case .grok: return srgbToLinear(224, 228, 242)
+        case .trae: return srgbToLinear(118, 226, 198)
+        case .qoder: return srgbToLinear(162, 174, 248)
+        case .codebuddy: return srgbToLinear(124, 206, 244)
+        case .continuecli: return srgbToLinear(192, 204, 242)
+        case .devin: return srgbToLinear(114, 224, 212)
+        case .crush: return srgbToLinear(242, 134, 196)
+        case .vibe: return srgbToLinear(248, 184, 108)
+        case .auggie: return srgbToLinear(152, 228, 172)
+        case .rovodev: return srgbToLinear(128, 182, 250)
+        case .hermes: return srgbToLinear(232, 194, 138)
+        case .codebuff: return srgbToLinear(164, 232, 142)
+        case .openclaude: return srgbToLinear(242, 168, 124)
+        case .reasonix: return srgbToLinear(138, 176, 246)
+        case .primeagent: return srgbToLinear(198, 158, 248)
+        case .jcode: return srgbToLinear(246, 204, 136)
+        case .ante: return srgbToLinear(148, 222, 216)
+        case .autohand: return srgbToLinear(224, 166, 236)
+        case .commandcode: return srgbToLinear(168, 216, 162)
+        case .openclaw: return srgbToLinear(244, 136, 132)
         case .custom: return srgbToLinear(196, 204, 218)
         }
     }
@@ -679,6 +705,32 @@ public enum AgentVesselMath {
         case .zcode: return "ZCode"
         case .cline: return "Cline"
         case .minimax: return "MiniMax"
+        case .pi: return "Pi"
+        case .omp: return "OMP"
+        case .goose: return "Goose"
+        case .kiro: return "Kiro"
+        case .droid: return "Droid"
+        case .muse: return "Muse"
+        case .grok: return "Grok"
+        case .trae: return "TRAE"
+        case .qoder: return "Qoder"
+        case .codebuddy: return "CodeBuddy"
+        case .continuecli: return "Continue"
+        case .devin: return "Devin"
+        case .crush: return "Crush"
+        case .vibe: return "Vibe"
+        case .auggie: return "Auggie"
+        case .rovodev: return "RovoDev"
+        case .hermes: return "Hermes"
+        case .codebuff: return "Codebuff"
+        case .openclaude: return "OpenClaude"
+        case .reasonix: return "Reasonix"
+        case .primeagent: return "Prime"
+        case .jcode: return "Jcode"
+        case .ante: return "Ante"
+        case .autohand: return "Autohand"
+        case .commandcode: return "Command"
+        case .openclaw: return "OpenClaw"
         case .custom:
             let raw = displayName ?? tool.defaultDisplayName
             let first = raw
@@ -822,7 +874,33 @@ public enum AgentVesselMath {
         case .zcode: 12
         case .cline: 13
         case .minimax: 14
-        case .custom: 15
+        case .pi: 15
+        case .omp: 16
+        case .goose: 17
+        case .kiro: 18
+        case .droid: 19
+        case .muse: 20
+        case .grok: 21
+        case .trae: 22
+        case .qoder: 23
+        case .codebuddy: 24
+        case .continuecli: 25
+        case .devin: 26
+        case .crush: 27
+        case .vibe: 28
+        case .auggie: 29
+        case .rovodev: 30
+        case .hermes: 31
+        case .codebuff: 32
+        case .openclaude: 33
+        case .reasonix: 34
+        case .primeagent: 35
+        case .jcode: 36
+        case .ante: 37
+        case .autohand: 38
+        case .commandcode: 39
+        case .openclaw: 40
+        case .custom: 41
         }
     }
 

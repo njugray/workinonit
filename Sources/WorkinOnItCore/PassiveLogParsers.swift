@@ -117,7 +117,8 @@ public enum ClaudeTranscriptParser {
     public static func parse(
         line: String,
         fileURL: URL,
-        fallbackTimestamp: Date
+        fallbackTimestamp: Date,
+        tool: AgentToolKind = .claude
     ) -> RawAgentEvent? {
         guard let data = line.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -145,7 +146,7 @@ public enum ClaudeTranscriptParser {
 
         let cwd = obj["cwd"] as? String
         let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
-        let key = CanonicalSessionKey(tool: .claude, nativeSessionID: nativeSessionID)
+        let key = CanonicalSessionKey(tool: tool, nativeSessionID: nativeSessionID)
 
         switch type {
         case "user":
@@ -302,7 +303,9 @@ public enum ClaudeTranscriptParser {
     public static func parseTokenUsage(
         line: String,
         fileURL: URL,
-        fallbackTimestamp: Date
+        fallbackTimestamp: Date,
+        tool: AgentToolKind = .claude,
+        inputIncludesCacheRead: Bool = false
     ) -> TokenUsageSample? {
         guard let data = line.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -316,27 +319,29 @@ public enum ClaudeTranscriptParser {
         let cacheCreate = PassiveLogParsers.uint64Value(usage["cache_creation_input_tokens"])
         let cacheRead = PassiveLogParsers.uint64Value(usage["cache_read_input_tokens"])
         let output = PassiveLogParsers.uint64Value(usage["output_tokens"])
-        let total = input &+ cacheCreate &+ cacheRead &+ output
+        let effectiveInput = inputIncludesCacheRead ? max(input, cacheRead) : (input &+ cacheRead)
+        let total = effectiveInput &+ cacheCreate &+ output
         guard total > 0 else { return nil }
 
         let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
         let msgID = (message["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let reqID = (obj["requestId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let prefix = tool.rawValue
         let scopeKey: String
         if let msgID, let reqID {
-            scopeKey = "claude:\(msgID):\(reqID)"
+            scopeKey = "\(prefix):\(msgID):\(reqID)"
         } else if let msgID {
-            scopeKey = "claude:\(msgID)"
+            scopeKey = "\(prefix):\(msgID)"
         } else if let uuid = (obj["uuid"] as? String), !uuid.isEmpty {
-            scopeKey = "claude:\(uuid)"
+            scopeKey = "\(prefix):\(uuid)"
         } else {
             let sid = (obj["sessionId"] as? String) ?? fileURL.deletingPathExtension().lastPathComponent
             let suffix = reqID ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
-            scopeKey = "claude:\(sid):\(suffix)"
+            scopeKey = "\(prefix):\(sid):\(suffix)"
         }
 
         return TokenUsageSample(
-            tool: .claude,
+            tool: tool,
             scopeKey: scopeKey,
             observedTotalTokens: total,
             timestamp: timestamp
@@ -486,7 +491,8 @@ public enum CodexRolloutParser {
         fileURL: URL,
         knownSessionID: String? = nil,
         knownSurface: AgentSurface = .unknown,
-        fallbackTimestamp: Date
+        fallbackTimestamp: Date,
+        tool: AgentToolKind = .codex
     ) -> RawAgentEvent? {
         guard let data = line.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -501,7 +507,7 @@ public enum CodexRolloutParser {
             ?? Self.sessionID(from: fileURL)
         guard !sessionID.isEmpty else { return nil }
 
-        let key = CanonicalSessionKey(tool: .codex, nativeSessionID: sessionID)
+        let key = CanonicalSessionKey(tool: tool, nativeSessionID: sessionID)
 
         switch type {
         case "session_meta":
@@ -528,10 +534,20 @@ public enum CodexRolloutParser {
                     signalOrigin: .passive
                 )
             case "task_complete":
+                let hasError: Bool
+                if let err = payload["error"], !(err is NSNull) {
+                    if let s = err as? String {
+                        hasError = !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    } else {
+                        hasError = true
+                    }
+                } else {
+                    hasError = false
+                }
                 return RawAgentEvent(
                     key: key,
                     surface: knownSurface,
-                    kind: .turnCompleted,
+                    kind: hasError ? .turnFailed(.failed) : .turnCompleted,
                     timestamp: timestamp,
                     signalOrigin: .passive
                 )
@@ -638,7 +654,8 @@ public enum CodexRolloutParser {
         line: String,
         fileURL: URL,
         knownSessionID: String? = nil,
-        fallbackTimestamp: Date
+        fallbackTimestamp: Date,
+        tool: AgentToolKind = .codex
     ) -> TokenUsageSample? {
         guard let data = line.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -661,8 +678,8 @@ public enum CodexRolloutParser {
 
         let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
         return TokenUsageSample(
-            tool: .codex,
-            scopeKey: "codex:\(sessionID)",
+            tool: tool,
+            scopeKey: "\(tool.rawValue):\(sessionID)",
             observedTotalTokens: total,
             timestamp: timestamp
         )

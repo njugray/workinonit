@@ -308,7 +308,14 @@
     - `OpenCode 2` + `OpenCode v1`（`opencode.db` 自动分流 + `service.json` 本地回环安全轮询）
     - `Kilo Code CLI`、`Xiaomi MiMo Code`、`Z.ai ZCode`（复用 `OpenCodeFamilySQLiteReader`）
     - `Cline CLI`（一库通吃 CLI v3 + VS Code v4）
-- **Wave 2（推进中：高 ROI 扩展）**
-  - **已优先落地**：**MiniMax Code (`mcode`)**（只读 V2 WAL `runtime-state.sqlite`：会话状态 + `local_runtime_session_locks` PID 验活与 CLI/Desktop 识别 + `questionnaire_requests` 等待态 + `local_runtime_turn_ingress` 压缩态 + `local_runtime_turn_diff_journal` 活跃工具 + `local_runtime_token_usage` 含缓存全量 Token 航程）。
-  - **待接入**：`Pi` / `OMP`、`xAI Grok Build`、`Meta Muse Code`、`Block Goose`、`Tencent CodeBuddy CLI`、`AWS Kiro CLI (V3)`、`Factory Droid`、`Qoder CLI / 中国版`（Claude 家族）、`ByteDance TRAE CLI 2.0`（Codex 家族）。
-- **Wave 3（按需扩展 / 需额外依赖或实机抓包）**：`OpenClaw`、`DeepSeek Harness`（`libzstd`）、`Cognition Devin`（实机抓样）、`Nous Hermes`、`OpenClaude`、`DeepSeek Reasonix`、`Charm Crush`、`Continue CLI`、`Ante`、`Jcode`、`Prime Agent`、`Autohand Code`、`Command Code`。
+- **Wave 2（已全部落地：11 个高 ROI 扩展工具）**
+  - **MiniMax Code (`mcode`)**（V2 WAL `runtime-state.sqlite`：会话状态 + `local_runtime_session_locks` PID 验活与 CLI/Desktop 识别 + `questionnaire_requests` 等待态 + `local_runtime_turn_ingress` 压缩态 + `local_runtime_turn_diff_journal` 活跃工具 + `local_runtime_token_usage` 含缓存全量 Token）。
+  - **Pi (`pi`) / Oh My Pi (`omp`)**（共享 `PiFamilyJSONLParser` + `~/.omp/run/session-owners/` PID 租约）。
+  - **Block Goose (`goose`)**（只读 WAL `sessions.db`：`actionRequired` 审批/提问 + `usage_ledger`）。
+  - **AWS Kiro CLI (`kiro`)**（V3 `messages.jsonl` `pending_interaction` + V2 Token）、**Factory Droid (`droid`)**（JSONL + `.settings.json` 累计 Token）、**Meta Muse Code (`muse`)**（`approval.requested` + `model_completed`）、**xAI Grok Build (`grok`)**（`active_sessions.json` + 5 态 `events.jsonl` + inclusive `updates.jsonl`）。
+  - **ByteDance TRAE CLI 2.0 (`trae`)**（复用 `CodexRolloutParser` + `task_complete.error`）、**Alibaba Qoder CLI / 中国版 (`qoder`)**（复用 `ClaudeTranscriptParser` + CN inclusive cache 兼容）、**Tencent CodeBuddy (`codebuddy`)**（过滤宿主注入行 + `function_call` Token 按 `messageId` 去重）。
+- **Wave 3（已落地全部无需第三方压缩依赖的纯被动工具：15 个）**
+  - **SQLite 组**：`Nous Hermes`（`state.db` + `active_sessions.json`）、`Cognition Devin CLI`（`sessions.db` + `log.jsonl` `request_id` 去重双轨）、`OpenClaw`（只读 `openclaw.sqlite` `operator_approvals` + `openclaw-agent.sqlite` 元数据，不碰 zstd BLOB）、`Charm Crush`（`projects.json` 自动发现 `<proj>/.crush/crush.db` 复用 `OpenCodeFamilySQLiteReader`）。
+  - **JSONL + 活体注册表组**：`OpenClaude`（Claude JSONL + `sessions/<pid>.json`）、`DeepSeek Reasonix`（`.adjudication.jsonl` 审批屏障 + `.events/.execution/.wire.jsonl`）、`Prime Agent`（过滤 `rlmDepth > 0` + `.recovery.jsonl`）、`Jcode`（`active_pids/` + `streaming_pids/` RAII PID 目录 + `.journal.jsonl`）、`Ante`（`TurnPause` + inclusive Token）、`Autohand Code`（`active-agents/*.json` + `metadata.json`）、`Command Code`（`session-messages/*.json` + `projects/*/*.jsonl`）、`Mistral Vibe`（`unified/*/tool-calls.jsonl` + `meta.json`）、`Augment Auggie`（1.x Pi JSONL + 0.x JSON 快照双兼容）。
+  - **防御式快照 JSON 组**：`Continue CLI`（防非原子半写 + `generated`/`calling`）、`Atlassian Rovo Dev`（防 0 字节 + Pydantic history + 全量 Token）、`Codebuff / Freebuff`（共享 `~/.config/manicode/` `run-state.json`）。
+- **明确不深度支持（3 项）**：`Aider`（C 级，无全局会话目录且流式不落盘）、`Sourcegraph Amp`（C 级，Cloud-First 无本地会话流）、`DeepSeek Harness`（`.jsonl.zstd` 需引入第三方 `libzstd` C 依赖）。
