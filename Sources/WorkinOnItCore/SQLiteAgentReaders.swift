@@ -559,24 +559,25 @@ public enum OpenCodeServiceParser {
 
     public static func parseActiveSessionIDs(data: Data) -> Set<String> {
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return [] }
-        if let ids = json as? [String] {
-            return Set(ids.filter { !$0.isEmpty })
-        }
-        let objects: [[String: Any]]
-        if let arr = json as? [[String: Any]] {
-            objects = arr
+        let items: [Any]
+        if let arr = json as? [Any] {
+            items = arr
         } else if let dict = json as? [String: Any] {
-            if let ids = dict["sessionIDs"] as? [String] ?? dict["sessions"] as? [String] {
-                return Set(ids.filter { !$0.isEmpty })
-            }
-            objects = (dict["sessions"] as? [[String: Any]]) ?? (dict["data"] as? [[String: Any]]) ?? []
+            items = (dict["sessionIDs"] as? [Any])
+                ?? (dict["sessions"] as? [Any])
+                ?? (dict["data"] as? [Any])
+                ?? []
         } else {
             return []
         }
+
         var result: Set<String> = []
-        for item in objects {
-            if let sid = (item["sessionID"] as? String) ?? (item["sessionId"] as? String) ?? (item["id"] as? String),
-               !sid.isEmpty {
+        for item in items {
+            if let sid = item as? String, !sid.isEmpty {
+                result.insert(sid)
+            } else if let obj = item as? [String: Any],
+                      let sid = extractSessionID(from: obj) ?? (obj["id"] as? String),
+                      !sid.isEmpty {
                 result.insert(sid)
             }
         }
