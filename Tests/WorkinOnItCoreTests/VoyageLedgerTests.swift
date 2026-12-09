@@ -141,8 +141,10 @@ final class VoyageLedgerTests: XCTestCase {
           "privacyLevel": "strict",
           "summary": {
             "overallState": "idle",
+            "needsAttention": false,
             "intensity": 0.0,
-            "counts": { "working": 0, "waiting": 0, "completed": 0, "error": 0 },
+            "activeCount": 0,
+            "counts": { "working": 0, "waiting": 0, "completed": 0, "error": 0, "idle": 0 },
             "activeTools": []
           },
           "sources": { "hasConfiguredSource": true, "items": [] },
@@ -314,34 +316,20 @@ final class VoyageLedgerTests: XCTestCase {
         XCTAssertGreaterThan(lastXZ, firstXZ)
 
         // Inactive historical agent (Gemini) is synthesized & highlighted when hovered, while active Codex is dimmed.
-        let snapshot = AgentStatusSnapshot(
-            revision: 1,
-            updatedAt: now,
-            privacyLevel: .strict,
-            summary: StatusSummary(
-                overallState: .working,
-                intensity: 0.7,
-                counts: StatusCounts(working: 1, waiting: 0, completed: 0, error: 0),
-                activeTools: [.codex]
-            ),
-            sources: CollectorSourcesStatus(hasConfiguredSource: true, items: []),
-            sessions: [
-                AgentSessionSnapshot(
-                    sessionKey: "codex-1",
-                    tool: .codex,
-                    displayName: "Codex",
-                    surface: .cli,
-                    state: .working,
-                    activeToolCategory: .shell,
-                    updatedAt: now,
-                    activityScore: 0.9
-                ),
-            ],
-            voyage: VoyageSnapshot(ships: [
-                VoyageShipSnapshot(tool: .codex, totalTokens: 142_850_000, lastBurnAt: now),
-                VoyageShipSnapshot(tool: .gemini, totalTokens: 415_000, lastBurnAt: now.addingTimeInterval(-3600)),
-            ])
-        )
+        var tracker = SessionTracker(privacyLevel: .strict)
+        tracker.setSources(CollectorSourcesStatus(hasConfiguredSource: true, items: []))
+        tracker.ingest(RawAgentEvent(
+            key: CanonicalSessionKey(tool: .codex, nativeSessionID: "codex-1"),
+            surface: .cli,
+            kind: .toolStarted(.shell),
+            timestamp: now,
+            signalOrigin: .passive
+        ))
+        tracker.setVoyage(VoyageSnapshot(ships: [
+            VoyageShipSnapshot(tool: .codex, totalTokens: 142_850_000, lastBurnAt: now),
+            VoyageShipSnapshot(tool: .gemini, totalTokens: 415_000, lastBurnAt: now.addingTimeInterval(-3600)),
+        ]))
+        let snapshot = tracker.snapshot(now: now)
 
         let unhovered = AgentVesselMath.activeVessels(
             snapshot: snapshot,

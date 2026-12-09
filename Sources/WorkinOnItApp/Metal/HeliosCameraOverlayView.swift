@@ -692,10 +692,6 @@ final class HeliosCameraOverlayView: NSView {
         controlsHideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(3000))
             guard !Task.isCancelled, let self, self.activePanel == .none else { return }
-            if self.isPointerInsideControlUI() {
-                self.scheduleControlsAutoHide()
-                return
-            }
             self.hideControlsAnimated()
         }
     }
@@ -707,21 +703,6 @@ final class HeliosCameraOverlayView: NSView {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             controlGroupEffectView.animator().alphaValue = 0.0
         }
-    }
-
-    private func isPointerInsideControlUI() -> Bool {
-        guard let window else { return false }
-        let pt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        if controlsVisible, controlGroupEffectView.frame.contains(pt) {
-            return true
-        }
-        if !activityPanelEffectView.isHidden, activityPanelEffectView.frame.contains(pt) {
-            return true
-        }
-        if !cameraPanelEffectView.isHidden, cameraPanelEffectView.frame.contains(pt) {
-            return true
-        }
-        return false
     }
 
     private func setActivePanel(_ next: ActivePanel) {
@@ -750,7 +731,7 @@ final class HeliosCameraOverlayView: NSView {
                 controlGroupEffectView.alphaValue = 0.90
             }
         } else {
-            notifyPointerActivity()
+            scheduleControlsAutoHide()
         }
 
         if wasExpanded != isExpandedNow {
