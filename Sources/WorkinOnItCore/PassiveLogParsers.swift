@@ -95,6 +95,15 @@ public enum PassiveLogParsers {
         if let d = value as? Double, d.isFinite, d > 0 { return UInt64(d) }
         return 0
     }
+
+    public static func firstNonEmptyString(_ candidates: [Any?]) -> String? {
+        for candidate in candidates {
+            if let str = candidate as? String, !str.isEmpty {
+                return str
+            }
+        }
+        return nil
+    }
 }
 
 // MARK: - Claude Code & Agent Teams (~/.claude/projects/*/*.jsonl, ~/.claude/teams/*)

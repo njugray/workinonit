@@ -257,10 +257,12 @@ public enum CopilotEventsParser {
         guard !sid.isEmpty else { return nil }
 
         let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
-        let recordID = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (payload["requestId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (payload["turnId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+        let fallbackID = "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+        let recordID = PassiveLogParsers.firstNonEmptyString([
+            obj["id"],
+            payload["requestId"],
+            payload["turnId"],
+        ]) ?? fallbackID
 
         return TokenUsageSample(
             tool: .copilot,
@@ -439,9 +441,11 @@ public enum GeminiTranscriptParser {
             ?? PassiveLogParsers.parseISO8601(obj["lastUpdated"] as? String)
             ?? PassiveLogParsers.parseISO8601(obj["startTime"] as? String)
             ?? fallbackTimestamp
-        let msgID = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (obj["messageId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+        let fallbackID = "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+        let msgID = PassiveLogParsers.firstNonEmptyString([
+            obj["id"],
+            obj["messageId"],
+        ]) ?? fallbackID
 
         return TokenUsageSample(
             tool: .gemini,
@@ -628,9 +632,11 @@ public enum QwenTranscriptParser {
         guard !sid.isEmpty else { return nil }
 
         let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
-        let msgID = (obj["uuid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+        let fallbackID = "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+        let msgID = PassiveLogParsers.firstNonEmptyString([
+            obj["uuid"],
+            obj["id"],
+        ]) ?? fallbackID
 
         return TokenUsageSample(
             tool: .qwen,
@@ -896,6 +902,8 @@ public enum KimiWireParser {
             ?? PassiveLogParsers.parseEpochTimestamp(envelope["timestamp"])
             ?? fallbackTimestamp
 
+        let fallbackID = "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+
         switch rawType {
         case "usage.record":
             let inputOther = PassiveLogParsers.uint64Value(payload["inputOther"] ?? payload["input_other"])
@@ -905,10 +913,11 @@ public enum KimiWireParser {
             let total = inputOther &+ output &+ cacheRead &+ cacheCreate
             guard total > 0 else { return nil }
 
-            let recordID = (payload["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (envelope["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+            let recordID = PassiveLogParsers.firstNonEmptyString([
+                payload["id"],
+                envelope["id"],
+                obj["id"],
+            ]) ?? fallbackID
 
             return TokenUsageSample(
                 tool: .kimi,
@@ -932,11 +941,12 @@ public enum KimiWireParser {
             let total = explicitTotal > 0 ? explicitTotal : (kimiParts > 0 ? kimiParts : genericParts)
             guard total > 0 else { return nil }
 
-            let recordID = (payload["step_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (payload["turn_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (envelope["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+            let recordID = PassiveLogParsers.firstNonEmptyString([
+                payload["step_id"],
+                payload["turn_id"],
+                envelope["id"],
+                obj["id"],
+            ]) ?? fallbackID
 
             return TokenUsageSample(
                 tool: .kimi,
