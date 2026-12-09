@@ -1,3 +1,6 @@
+#if canImport(CoreFoundation)
+import CoreFoundation
+#endif
 import Foundation
 
 /// Privacy-safe passive JSONL parsers for Claude Code, OpenAI Codex, and Antigravity.
@@ -72,6 +75,25 @@ public enum PassiveLogParsers {
             return Date(timeIntervalSince1970: raw / 1000.0)
         }
         return Date(timeIntervalSince1970: raw)
+    }
+
+    /// Safely extracts a non-negative integer token count from JSON values, ignoring booleans.
+    public static func uint64Value(_ value: Any?) -> UInt64 {
+        guard let value else { return 0 }
+        if let num = value as? NSNumber {
+            #if canImport(CoreFoundation)
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return 0
+            }
+            #endif
+            let signed = num.int64Value
+            return signed > 0 ? UInt64(signed) : 0
+        }
+        if let u64 = value as? UInt64 { return u64 }
+        if let i64 = value as? Int64, i64 > 0 { return UInt64(i64) }
+        if let i = value as? Int, i > 0 { return UInt64(i) }
+        if let d = value as? Double, d.isFinite, d > 0 { return UInt64(d) }
+        return 0
     }
 }
 
@@ -266,6 +288,50 @@ public enum ClaudeTranscriptParser {
             return text.trimmingCharacters(in: .whitespacesAndNewlines) == "Warmup"
         }
         return false
+    }
+
+    public static func parseTokenUsage(
+        line: String,
+        fileURL: URL,
+        fallbackTimestamp: Date
+    ) -> TokenUsageSample? {
+        guard let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (obj["type"] as? String) == "assistant",
+              (obj["isApiErrorMessage"] as? Bool) != true,
+              let message = obj["message"] as? [String: Any],
+              let usage = message["usage"] as? [String: Any]
+        else { return nil }
+
+        let input = PassiveLogParsers.uint64Value(usage["input_tokens"])
+        let cacheCreate = PassiveLogParsers.uint64Value(usage["cache_creation_input_tokens"])
+        let cacheRead = PassiveLogParsers.uint64Value(usage["cache_read_input_tokens"])
+        let output = PassiveLogParsers.uint64Value(usage["output_tokens"])
+        let total = input &+ cacheCreate &+ cacheRead &+ output
+        guard total > 0 else { return nil }
+
+        let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
+        let msgID = (message["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let reqID = (obj["requestId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let scopeKey: String
+        if let msgID, let reqID {
+            scopeKey = "claude:\(msgID):\(reqID)"
+        } else if let msgID {
+            scopeKey = "claude:\(msgID)"
+        } else if let uuid = (obj["uuid"] as? String), !uuid.isEmpty {
+            scopeKey = "claude:\(uuid)"
+        } else {
+            let sid = (obj["sessionId"] as? String) ?? fileURL.deletingPathExtension().lastPathComponent
+            let suffix = reqID ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+            scopeKey = "claude:\(sid):\(suffix)"
+        }
+
+        return TokenUsageSample(
+            tool: .claude,
+            scopeKey: scopeKey,
+            observedTotalTokens: total,
+            timestamp: timestamp
+        )
     }
 }
 
@@ -558,6 +624,40 @@ public enum CodexRolloutParser {
         }
         return fallback
     }
+
+    public static func parseTokenUsage(
+        line: String,
+        fileURL: URL,
+        knownSessionID: String? = nil,
+        fallbackTimestamp: Date
+    ) -> TokenUsageSample? {
+        guard let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (obj["type"] as? String) == "event_msg",
+              let payload = obj["payload"] as? [String: Any],
+              (payload["type"] as? String) == "token_count",
+              let info = payload["info"] as? [String: Any],
+              let totalUsage = info["total_token_usage"] as? [String: Any]
+        else { return nil }
+
+        let explicitTotal = PassiveLogParsers.uint64Value(totalUsage["total_tokens"])
+        let fallbackTotal = PassiveLogParsers.uint64Value(totalUsage["input_tokens"])
+            &+ PassiveLogParsers.uint64Value(totalUsage["output_tokens"])
+        let total = explicitTotal > 0 ? explicitTotal : fallbackTotal
+        guard total > 0 else { return nil }
+
+        let sessionID = (knownSessionID?.isEmpty == false ? knownSessionID : nil)
+            ?? Self.sessionID(from: fileURL)
+        guard !sessionID.isEmpty else { return nil }
+
+        let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
+        return TokenUsageSample(
+            tool: .codex,
+            scopeKey: "codex:\(sessionID)",
+            observedTotalTokens: total,
+            timestamp: timestamp
+        )
+    }
 }
 
 // MARK: - Antigravity (~/.gemini/{antigravity-cli,antigravity,antigravity-ide}/brain/<conv-id>/.system_generated/logs/transcript.jsonl)
@@ -811,5 +911,65 @@ public enum AntigravityTranscriptParser {
         }
 
         return nil
+    }
+
+    public static func parseTokenUsage(
+        line: String,
+        fileURL: URL,
+        fallbackTimestamp: Date
+    ) -> TokenUsageSample? {
+        guard !isBackupPath(fileURL),
+              let conversationID = conversationID(from: fileURL),
+              let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+
+        let payload = obj["payload"] as? [String: Any]
+        if (obj["is_daemon"] as? Bool) == true
+            || (obj["isDaemon"] as? Bool) == true
+            || (payload?["is_daemon"] as? Bool) == true
+            || (payload?["isDaemon"] as? Bool) == true {
+            return nil
+        }
+
+        let type = (obj["type"] as? String ?? "").uppercased()
+        guard type == "PLANNER_RESPONSE" else { return nil }
+
+        let source: [String: Any]
+        if obj["input_tokens"] != nil || obj["output_tokens"] != nil || obj["cache_read_tokens"] != nil
+            || obj["inputTokens"] != nil || obj["outputTokens"] != nil || obj["cacheReadTokens"] != nil {
+            source = obj
+        } else {
+            source = (obj["usage"] as? [String: Any])
+                ?? (payload?["usage"] as? [String: Any])
+                ?? payload
+                ?? obj
+        }
+
+        let input = PassiveLogParsers.uint64Value(source["input_tokens"] ?? source["inputTokens"])
+        let output = PassiveLogParsers.uint64Value(source["output_tokens"] ?? source["outputTokens"])
+        let cacheRead = PassiveLogParsers.uint64Value(source["cache_read_tokens"] ?? source["cacheReadTokens"])
+        let total = input &+ output &+ cacheRead
+        guard total > 0 else { return nil }
+
+        let timestamp = PassiveLogParsers.parseISO8601(obj["created_at"] as? String)
+            ?? PassiveLogParsers.parseISO8601(obj["timestamp"] as? String)
+            ?? fallbackTimestamp
+
+        let stepID: String
+        if let stepIndex = (obj["step_index"] as? Int) ?? (obj["stepIndex"] as? Int) ?? (obj["index"] as? Int) {
+            stepID = "\(stepIndex)"
+        } else if let strID = (obj["id"] as? String) ?? (obj["uuid"] as? String), !strID.isEmpty {
+            stepID = strID
+        } else {
+            stepID = "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+        }
+
+        return TokenUsageSample(
+            tool: .antigravity,
+            scopeKey: "agy:\(conversationID):\(stepID)",
+            observedTotalTokens: total,
+            timestamp: timestamp
+        )
     }
 }

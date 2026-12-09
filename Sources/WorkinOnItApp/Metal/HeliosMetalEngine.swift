@@ -241,6 +241,8 @@ struct HeroAgentLabel {
     let point: CGPoint
     let srgbColor: NSColor
     let state: AgentSessionState
+    let isHighlighted: Bool
+    let isDimmed: Bool
 }
 
 /// Single shared macOS 14+ Metal 3D Solar System renderer managing GPU meshes, 2K NASA textures,
@@ -311,6 +313,7 @@ final class HeliosMetalEngine {
     // Shared Dynamic Simulation State
     private(set) var cameraState: HeliosCameraState = HeliosCameraState.load()
     private var currentSnapshot: AgentStatusSnapshot = .empty()
+    private var highlightedTool: AgentToolKind?
     private var smoothedIntensity: Float = 0.24
     private var smoothedZoom: Float = 1.0
     private var smoothedYawDeg: Float = 0.0
@@ -354,6 +357,10 @@ final class HeliosMetalEngine {
 
     func updateStatus(_ snapshot: AgentStatusSnapshot) {
         currentSnapshot = snapshot
+    }
+
+    func setHighlightedAgent(_ tool: AgentToolKind?) {
+        highlightedTool = tool
     }
 
     func updatePreferences(_ preferences: ThemePreferences) {
@@ -472,8 +479,9 @@ final class HeliosMetalEngine {
         let vessels = AgentVesselMath.activeVessels(
             snapshot: currentSnapshot,
             planets: planets,
-            beltRadius: layout.beltRadius,
-            wallSec: animTime
+            layout: layout,
+            wallSec: animTime,
+            highlightedTool: highlightedTool
         )
 
         // Camera Eye, View Matrix, and Off-Center Multi-Display Projection Matrix
@@ -1329,29 +1337,64 @@ final class HeliosMetalEngine {
             }
         }
 
-        // Agent mining loops (subtle dotted dashes) & continuous luminous trails
+        // Agent voyage trajectories & continuous luminous trails
         for vessel in vessels {
-            let isDim = vessel.state == .waiting || vessel.state == .error
-            if vessel.loopSamples.count >= 2 {
-                let loopAlpha: Float = isDim ? 0.10 : 0.14
-                for k in 0..<(vessel.loopSamples.count - 1) where k % 2 == 0 {
-                    append(vessel.loopSamples[k], vessel.loopSamples[k + 1], 0.85, vessel.rgb, loopAlpha)
+            let isDimState = vessel.state == .waiting || vessel.state == .error
+            if vessel.isHighlighted {
+                if vessel.loopSamples.count >= 2 {
+                    let n = max(1, vessel.loopSamples.count - 1)
+                    let lift = SIMD3<Float>(1.0, 0.96, 0.86)
+                    for k in 0..<n {
+                        let progress = Float(k + 1) / Float(n)
+                        let p0 = vessel.loopSamples[k]
+                        let p1 = vessel.loopSamples[k + 1]
+                        let col = vessel.rgb * (1.0 - 0.18 * progress) + lift * (0.18 * progress)
+                        // Outer soft optical glow pass
+                        append(p0, p1, 3.4 + 1.4 * progress, vessel.rgb, 0.09 + 0.16 * progress, 0.45)
+                        // Crisp luminous core pass
+                        append(p0, p1, 1.35 + 1.05 * progress, col, 0.34 + 0.60 * powf(progress, 0.72), 0.45 + 0.55 * progress)
+                    }
                 }
-            }
-            if vessel.trail.count >= 2 {
-                let n = vessel.trail.count - 1
-                for k in 0..<n {
-                    let frac = Float(1.0 - Double(k) / Double(n))
-                    let fade = powf(frac, 1.85)
-                    let baseAlpha: Float = isDim ? 0.28 : (vessel.state == .completed ? 0.30 : 0.68)
-                    append(
-                        vessel.trail[k],
-                        vessel.trail[k + 1],
-                        0.45 + 1.35 * fade,
-                        vessel.rgb,
-                        fade * baseAlpha,
-                        isDim ? 0.1 : 0.55
-                    )
+                if vessel.trail.count >= 2 {
+                    let n = vessel.trail.count - 1
+                    for k in 0..<n {
+                        let frac = Float(1.0 - Double(k) / Double(n))
+                        let fade = powf(frac, 1.65)
+                        append(
+                            vessel.trail[k],
+                            vessel.trail[k + 1],
+                            0.85 + 1.85 * fade,
+                            vessel.rgb,
+                            fade * 0.92,
+                            0.90
+                        )
+                    }
+                }
+            } else {
+                if vessel.loopSamples.count >= 2 {
+                    let loopWidth: Float = vessel.isDimmed ? 0.75 : 0.85
+                    let loopAlpha: Float = vessel.isDimmed ? 0.045 : (isDimState ? 0.10 : 0.14)
+                    for k in 0..<(vessel.loopSamples.count - 1) where k % 2 == 0 {
+                        append(vessel.loopSamples[k], vessel.loopSamples[k + 1], loopWidth, vessel.rgb, loopAlpha)
+                    }
+                }
+                if vessel.trail.count >= 2 {
+                    let n = vessel.trail.count - 1
+                    for k in 0..<n {
+                        let frac = Float(1.0 - Double(k) / Double(n))
+                        let fade = powf(frac, 1.85)
+                        let baseAlpha: Float = isDimState ? 0.28 : (vessel.state == .completed ? 0.30 : 0.68)
+                        let finalAlpha = fade * baseAlpha * (vessel.isDimmed ? 0.25 : 1.0)
+                        let boost: Float = vessel.isDimmed ? 0.04 : (isDimState ? 0.1 : 0.55)
+                        append(
+                            vessel.trail[k],
+                            vessel.trail[k + 1],
+                            0.45 + 1.35 * fade,
+                            vessel.rgb,
+                            finalAlpha,
+                            boost
+                        )
+                    }
                 }
             }
         }
@@ -1372,8 +1415,18 @@ final class HeliosMetalEngine {
         for i in 0..<count {
             let v = vessels[i]
             let isWorking = v.state == .working
-            let pulse: Float = isWorking ? (0.65 + 0.35 * breath) : (v.state == .waiting || v.state == .error ? 0.45 : 0.25)
-            let sizePx: Float = isWorking ? 11.0 : 9.5
+            let pulse: Float
+            let sizePx: Float
+            if v.isHighlighted {
+                sizePx = 14.5
+                pulse = 0.86 + 0.26 * breath
+            } else if v.isDimmed {
+                sizePx = 8.0
+                pulse = 0.16
+            } else {
+                sizePx = isWorking ? 11.0 : 9.5
+                pulse = isWorking ? (0.65 + 0.35 * breath) : (v.state == .waiting || v.state == .error ? 0.45 : 0.25)
+            }
             ptr[i] = VesselInstance(
                 posAndSize: SIMD4<Float>(v.position.x, v.position.y, v.position.z, sizePx),
                 colorAndPulse: SIMD4<Float>(v.rgb.x, v.rgb.y, v.rgb.z, pulse)
@@ -1406,7 +1459,17 @@ final class HeliosMetalEngine {
             let g = powf(max(0, v.rgb.y), 1.0 / 2.2)
             let b = powf(max(0, v.rgb.z), 1.0 / 2.2)
             let color = NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1.0)
-            labels.append(HeroAgentLabel(label: v.label, point: CGPoint(x: sx, y: sy), srgbColor: color, state: v.state))
+            let text = (v.isHighlighted && v.distanceMeters > 0)
+                ? "\(v.label) · \(VoyageDistanceFormatter.format(meters: v.distanceMeters))"
+                : v.label
+            labels.append(HeroAgentLabel(
+                label: text,
+                point: CGPoint(x: sx, y: sy),
+                srgbColor: color,
+                state: v.state,
+                isHighlighted: v.isHighlighted,
+                isDimmed: v.isDimmed
+            ))
         }
         return labels
     }

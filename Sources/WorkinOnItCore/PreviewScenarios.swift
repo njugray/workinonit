@@ -29,6 +29,8 @@ public enum PreviewScenario: String, CaseIterable, Sendable {
                 CollectorSourceItem(tool: .claude, displayName: "Claude Code", status: .passiveOnly, mode: .passive),
                 CollectorSourceItem(tool: .codex, displayName: "Codex", status: .passiveOnly, mode: .passive),
                 CollectorSourceItem(tool: .antigravity, displayName: "Antigravity", status: .passiveOnly, mode: .passive),
+                CollectorSourceItem(tool: .gemini, displayName: "Gemini CLI", status: .passiveOnly, mode: .passive),
+                CollectorSourceItem(tool: .opencode, displayName: "OpenCode", status: .passiveOnly, mode: .passive),
             ]
         )
 
@@ -88,6 +90,16 @@ public enum PreviewScenario: String, CaseIterable, Sendable {
             ))
         }
 
+        if self != .noSource {
+            tracker.setVoyage(VoyageSnapshot(ships: [
+                VoyageShipSnapshot(tool: .codex, totalTokens: 142_850_000, lastBurnAt: now.addingTimeInterval(-12)),
+                VoyageShipSnapshot(tool: .claude, totalTokens: 38_420_000, lastBurnAt: now.addingTimeInterval(-35)),
+                VoyageShipSnapshot(tool: .antigravity, totalTokens: 1_260_000, lastBurnAt: now.addingTimeInterval(-180)),
+                VoyageShipSnapshot(tool: .gemini, totalTokens: 415_000, lastBurnAt: now.addingTimeInterval(-900)),
+                VoyageShipSnapshot(tool: .opencode, totalTokens: 185_000, lastBurnAt: now.addingTimeInterval(-1800)),
+            ]))
+        }
+
         let built = tracker.snapshot(now: now)
         return AgentStatusSnapshot(
             schemaVersion: built.schemaVersion,
@@ -96,7 +108,8 @@ public enum PreviewScenario: String, CaseIterable, Sendable {
             privacyLevel: built.privacyLevel,
             summary: built.summary,
             sources: built.sources,
-            sessions: built.sessions
+            sessions: built.sessions,
+            voyage: built.voyage
         )
     }
 }

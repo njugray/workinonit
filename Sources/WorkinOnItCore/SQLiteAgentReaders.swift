@@ -4,11 +4,18 @@ public struct SQLiteSessionObservation: Sendable, Equatable {
     public let event: RawAgentEvent
     public let signature: String
     public let ownerPID: Int32?
+    public let tokenUsage: TokenUsageSample?
 
-    public init(event: RawAgentEvent, signature: String, ownerPID: Int32? = nil) {
+    public init(
+        event: RawAgentEvent,
+        signature: String,
+        ownerPID: Int32? = nil,
+        tokenUsage: TokenUsageSample? = nil
+    ) {
         self.event = event
         self.signature = signature
         self.ownerPID = ownerPID
+        self.tokenUsage = tokenUsage
     }
 }
 
@@ -116,7 +123,10 @@ public enum OpenCodeFamilySQLiteReader {
         guard cols.contains("id"), cols.contains("time_updated") else { return [] }
 
         var selectCols = ["id", "time_updated"]
-        for opt in ["directory", "time_busy", "time_idle", "idle_outcome", "time_compacting", "time_suspended"] {
+        for opt in [
+            "directory", "time_busy", "time_idle", "idle_outcome", "time_compacting", "time_suspended",
+            "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+        ] {
             if cols.contains(opt) { selectCols.append(opt) }
         }
 
@@ -174,6 +184,18 @@ public enum OpenCodeFamilySQLiteReader {
                 sig = "v2:idle:\(timeIdle):\(idleOutcome ?? "none")"
             }
 
+            let totalTokens = sumSQLiteTokenColumns(row: row, columns: [
+                "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+            ])
+            let tokenUsage: TokenUsageSample? = totalTokens > 0
+                ? TokenUsageSample(
+                    tool: tool,
+                    scopeKey: "\(tool.rawValue):db:\(sid)",
+                    observedTotalTokens: totalTokens,
+                    timestamp: updatedAt
+                )
+                : nil
+
             let event = RawAgentEvent(
                 key: CanonicalSessionKey(tool: tool, nativeSessionID: sid),
                 surface: .cli,
@@ -182,7 +204,12 @@ public enum OpenCodeFamilySQLiteReader {
                 timestamp: updatedAt,
                 signalOrigin: .passive
             )
-            observations.append(SQLiteSessionObservation(event: event, signature: sig, ownerPID: nil))
+            observations.append(SQLiteSessionObservation(
+                event: event,
+                signature: sig,
+                ownerPID: nil,
+                tokenUsage: tokenUsage
+            ))
         }
 
         return observations
@@ -232,9 +259,16 @@ public enum OpenCodeFamilySQLiteReader {
         guard cols.contains("id"), cols.contains("time_updated") else { return [] }
 
         var selectCols = ["id", "time_updated"]
-        for opt in ["directory", "cwd", "workspace_root", "time_compacting", "last_outcome"] {
+        for opt in [
+            "directory", "cwd", "workspace_root", "time_compacting", "last_outcome",
+            "tokens_total", "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+        ] {
             if cols.contains(opt) { selectCols.append(opt) }
         }
+
+        let hasSessionTokenCols = [
+            "tokens_total", "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+        ].contains { cols.contains($0) }
 
         let cutoffMs = Int64(cutoff.timeIntervalSince1970 * 1000.0)
         let cutoffSec = Int64(cutoff.timeIntervalSince1970)
@@ -247,6 +281,10 @@ public enum OpenCodeFamilySQLiteReader {
         """
         let sessionRows = db.query(sql, bindings: [.integer(cutoffMs), .integer(cutoffSec)])
         guard !sessionRows.isEmpty else { return [] }
+
+        let turnUsageBySession: [String: UInt64] = (!hasSessionTokenCols && db.tableExists("turn_usage"))
+            ? queryZCodeTurnUsageTotals(db: db)
+            : [:]
 
         // ZCode ships `session_runtime_presence(session_id, process_id)` binding live PIDs.
         var presencePIDs: [String: [Int32]] = [:]
@@ -372,6 +410,24 @@ public enum OpenCodeFamilySQLiteReader {
                 }
             }
 
+            let sessionColTotal: UInt64
+            if let explicitTotal = row.int64("tokens_total"), explicitTotal > 0 {
+                sessionColTotal = UInt64(explicitTotal)
+            } else {
+                sessionColTotal = sumSQLiteTokenColumns(row: row, columns: [
+                    "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+                ])
+            }
+            let totalTokens = sessionColTotal > 0 ? sessionColTotal : (turnUsageBySession[sid] ?? 0)
+            let tokenUsage: TokenUsageSample? = totalTokens > 0
+                ? TokenUsageSample(
+                    tool: tool,
+                    scopeKey: "\(tool.rawValue):db:\(sid)",
+                    observedTotalTokens: totalTokens,
+                    timestamp: updatedAt
+                )
+                : nil
+
             let event = RawAgentEvent(
                 key: CanonicalSessionKey(tool: tool, nativeSessionID: sid),
                 surface: .cli,
@@ -384,11 +440,68 @@ public enum OpenCodeFamilySQLiteReader {
             observations.append(SQLiteSessionObservation(
                 event: event,
                 signature: "\(sig):live:\(hasLiveHandle.map(String.init) ?? "nil")",
-                ownerPID: ownerPID
+                ownerPID: ownerPID,
+                tokenUsage: tokenUsage
             ))
         }
 
         return observations
+    }
+
+    private static func sumSQLiteTokenColumns(row: SQLiteRow, columns: [String]) -> UInt64 {
+        var total: UInt64 = 0
+        for col in columns {
+            if let v = row.int64(col), v > 0 {
+                total = total &+ UInt64(v)
+            }
+        }
+        return total
+    }
+
+    private static func queryZCodeTurnUsageTotals(db: ReadOnlySQLiteDatabase) -> [String: UInt64] {
+        let tCols = db.columnNames(of: "turn_usage")
+        guard tCols.contains("session_id") else { return [:] }
+
+        let candidateCols = [
+            "total_tokens",
+            "input_tokens", "tokens_input",
+            "output_tokens", "tokens_output",
+            "reasoning_tokens", "tokens_reasoning",
+            "cache_read_tokens", "cached_input_tokens", "tokens_cache_read",
+            "cache_write_tokens", "tokens_cache_write",
+        ].filter { tCols.contains($0) }
+        guard !candidateCols.isEmpty else { return [:] }
+
+        let selectList = (["session_id"] + candidateCols).joined(separator: ", ")
+        let rows = db.query("SELECT \(selectList) FROM turn_usage;")
+        var totals: [String: UInt64] = [:]
+        for row in rows {
+            guard let sid = row.string("session_id"), !sid.isEmpty else { continue }
+            let rowTotal: UInt64
+            if let explicit = row.int64("total_tokens"), explicit > 0 {
+                rowTotal = UInt64(explicit)
+            } else {
+                let input = firstPositiveUInt64(row, ["input_tokens", "tokens_input"])
+                let output = firstPositiveUInt64(row, ["output_tokens", "tokens_output"])
+                let reasoning = firstPositiveUInt64(row, ["reasoning_tokens", "tokens_reasoning"])
+                let cacheRead = firstPositiveUInt64(row, ["cache_read_tokens", "cached_input_tokens", "tokens_cache_read"])
+                let cacheWrite = firstPositiveUInt64(row, ["cache_write_tokens", "tokens_cache_write"])
+                rowTotal = input &+ output &+ reasoning &+ cacheRead &+ cacheWrite
+            }
+            if rowTotal > 0 {
+                totals[sid, default: 0] &+= rowTotal
+            }
+        }
+        return totals
+    }
+
+    private static func firstPositiveUInt64(_ row: SQLiteRow, _ cols: [String]) -> UInt64 {
+        for col in cols {
+            if let v = row.int64(col), v > 0 {
+                return UInt64(v)
+            }
+        }
+        return 0
     }
 
     private static func parseRowTimestamp(_ val: SQLiteValue?) -> Date? {
@@ -427,7 +540,7 @@ public enum ClineSQLiteReader {
         let updatedCol = cols.contains("updated_at") ? "updated_at" : (cols.contains("started_at") ? "started_at" : nil)
         var selectCols = [idCol, statusCol]
         if let updatedCol { selectCols.append(updatedCol) }
-        for opt in ["pid", "source", "cwd", "workspace_root", "is_subagent"] {
+        for opt in ["pid", "source", "cwd", "workspace_root", "is_subagent", "metadata_json"] {
             if cols.contains(opt) { selectCols.append(opt) }
         }
 
@@ -498,15 +611,47 @@ public enum ClineSQLiteReader {
                 signalOrigin: .passive,
                 hasLiveProcessHandle: hasLive
             )
+            let tokenUsage = parseClineTokenUsage(
+                metadataJSON: row.string("metadata_json"),
+                sessionID: sid,
+                timestamp: updatedAt
+            )
             let stamp = Int64(updatedAt.timeIntervalSince1970 * 1000.0)
             observations.append(SQLiteSessionObservation(
                 event: event,
                 signature: "cline:\(status):\(stamp):\(pid ?? 0)",
-                ownerPID: pid
+                ownerPID: pid,
+                tokenUsage: tokenUsage
             ))
         }
 
         return observations
+    }
+
+    private static func parseClineTokenUsage(
+        metadataJSON: String?,
+        sessionID: String,
+        timestamp: Date
+    ) -> TokenUsageSample? {
+        guard let metadataJSON,
+              let data = metadataJSON.data(using: .utf8),
+              let meta = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let usage = (meta["aggregateUsage"] as? [String: Any]) ?? (meta["usage"] as? [String: Any])
+        else { return nil }
+
+        let input = PassiveLogParsers.uint64Value(usage["inputTokens"] ?? usage["input_tokens"])
+        let output = PassiveLogParsers.uint64Value(usage["outputTokens"] ?? usage["output_tokens"])
+        let cacheRead = PassiveLogParsers.uint64Value(usage["cacheReadTokens"] ?? usage["cache_read_tokens"])
+        let cacheWrite = PassiveLogParsers.uint64Value(usage["cacheWriteTokens"] ?? usage["cache_write_tokens"])
+        let total = input &+ output &+ cacheRead &+ cacheWrite
+        guard total > 0 else { return nil }
+
+        return TokenUsageSample(
+            tool: .cline,
+            scopeKey: "cline:db:\(sessionID)",
+            observedTotalTokens: total,
+            timestamp: timestamp
+        )
     }
 
     private static func parseSQLiteTimestamp(_ val: SQLiteValue?) -> Date? {

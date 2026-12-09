@@ -124,6 +124,7 @@ public struct SessionTracker: Sendable {
     private let policy: SessionExpirationPolicy
     private var records: [CanonicalSessionKey: Record] = [:]
     private var sources: CollectorSourcesStatus
+    private var voyageSnapshot: VoyageSnapshot = .empty
     private var privacyLevel: PrivacyLevel
     private var revision: UInt64 = 0
 
@@ -153,6 +154,12 @@ public struct SessionTracker: Sendable {
     public mutating func setSources(_ newSources: CollectorSourcesStatus) {
         guard sources != newSources else { return }
         sources = newSources
+        revision &+= 1
+    }
+
+    public mutating func setVoyage(_ voyage: VoyageSnapshot) {
+        guard voyageSnapshot != voyage else { return }
+        voyageSnapshot = voyage
         revision &+= 1
     }
 
@@ -398,7 +405,8 @@ public struct SessionTracker: Sendable {
             privacyLevel: privacyLevel,
             summary: summary,
             sources: sources,
-            sessions: sessionSnapshots
+            sessions: sessionSnapshots,
+            voyage: voyageSnapshot
         )
     }
 
@@ -473,6 +481,11 @@ public actor SessionStoreActor {
 
     public func setSources(_ sources: CollectorSourcesStatus, now: Date = .now) -> AgentStatusSnapshot {
         tracker.setSources(sources)
+        return tracker.snapshot(now: now)
+    }
+
+    public func setVoyage(_ voyage: VoyageSnapshot, now: Date = .now) -> AgentStatusSnapshot {
+        tracker.setVoyage(voyage)
         return tracker.snapshot(now: now)
     }
 

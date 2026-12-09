@@ -234,6 +234,41 @@ public enum CopilotEventsParser {
             return nil
         }
     }
+
+    public static func parseTokenUsage(
+        line: String,
+        fileURL: URL,
+        fallbackTimestamp: Date
+    ) -> TokenUsageSample? {
+        guard let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (obj["type"] as? String) == "session.usage_record"
+        else { return nil }
+
+        let payload = obj["data"] as? [String: Any] ?? [:]
+        let usage = (payload["usage"] as? [String: Any]) ?? payload
+        // Copilot's `inputTokens` already includes cached tokens, so sum only input + output.
+        let input = PassiveLogParsers.uint64Value(usage["inputTokens"] ?? usage["input_tokens"])
+        let output = PassiveLogParsers.uint64Value(usage["outputTokens"] ?? usage["output_tokens"])
+        let total = input &+ output
+        guard total > 0 else { return nil }
+
+        let sid = (payload["sessionId"] as? String) ?? sessionID(from: fileURL)
+        guard !sid.isEmpty else { return nil }
+
+        let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
+        let recordID = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (payload["requestId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (payload["turnId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+
+        return TokenUsageSample(
+            tool: .copilot,
+            scopeKey: "copilot:\(sid):\(recordID)",
+            observedTotalTokens: total,
+            timestamp: timestamp
+        )
+    }
 }
 
 // MARK: - Google Gemini CLI (~/.gemini/tmp/<slug>/chats/session-*.jsonl)
@@ -367,6 +402,53 @@ public enum GeminiTranscriptParser {
         default:
             return nil
         }
+    }
+
+    public static func parseTokenUsage(
+        line: String,
+        fileURL: URL,
+        knownSessionID: String? = nil,
+        fallbackTimestamp: Date
+    ) -> TokenUsageSample? {
+        guard let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+
+        if obj["$set"] != nil || obj["$patch"] != nil || obj["$rewindTo"] != nil {
+            return nil
+        }
+
+        let type = (obj["type"] as? String ?? "").lowercased()
+        guard type == "gemini",
+              let tokens = obj["tokens"] as? [String: Any]
+        else { return nil }
+
+        let explicitTotal = PassiveLogParsers.uint64Value(tokens["total"])
+        let summedParts = PassiveLogParsers.uint64Value(tokens["input"])
+            &+ PassiveLogParsers.uint64Value(tokens["output"])
+            &+ PassiveLogParsers.uint64Value(tokens["cached"])
+            &+ PassiveLogParsers.uint64Value(tokens["thoughts"])
+            &+ PassiveLogParsers.uint64Value(tokens["tool"])
+        let total = explicitTotal > 0 ? explicitTotal : summedParts
+        guard total > 0 else { return nil }
+
+        let sid = (obj["sessionId"] as? String) ?? knownSessionID ?? sessionID(from: fileURL)
+        guard !sid.isEmpty else { return nil }
+
+        let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String)
+            ?? PassiveLogParsers.parseISO8601(obj["lastUpdated"] as? String)
+            ?? PassiveLogParsers.parseISO8601(obj["startTime"] as? String)
+            ?? fallbackTimestamp
+        let msgID = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (obj["messageId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+
+        return TokenUsageSample(
+            tool: .gemini,
+            scopeKey: "gemini:\(sid):\(msgID)",
+            observedTotalTokens: total,
+            timestamp: timestamp
+        )
     }
 }
 
@@ -517,6 +599,45 @@ public enum QwenTranscriptParser {
         default:
             return nil
         }
+    }
+
+    public static func parseTokenUsage(
+        line: String,
+        fileURL: URL,
+        fallbackTimestamp: Date
+    ) -> TokenUsageSample? {
+        guard let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (obj["type"] as? String ?? "").lowercased() == "assistant"
+        else { return nil }
+
+        let message = obj["message"] as? [String: Any]
+        guard let usage = (obj["usageMetadata"] as? [String: Any])
+            ?? (message?["usageMetadata"] as? [String: Any])
+        else { return nil }
+
+        let explicitTotal = PassiveLogParsers.uint64Value(usage["totalTokenCount"])
+        let summedParts = PassiveLogParsers.uint64Value(usage["promptTokenCount"])
+            &+ PassiveLogParsers.uint64Value(usage["candidatesTokenCount"])
+            &+ PassiveLogParsers.uint64Value(usage["thoughtsTokenCount"])
+            &+ PassiveLogParsers.uint64Value(usage["cachedContentTokenCount"])
+        let total = explicitTotal > 0 ? explicitTotal : summedParts
+        guard total > 0 else { return nil }
+
+        let sid = (obj["sessionId"] as? String) ?? fileURL.deletingPathExtension().lastPathComponent
+        guard !sid.isEmpty else { return nil }
+
+        let timestamp = PassiveLogParsers.parseISO8601(obj["timestamp"] as? String) ?? fallbackTimestamp
+        let msgID = (obj["uuid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+
+        return TokenUsageSample(
+            tool: .qwen,
+            scopeKey: "qwen:\(sid):\(msgID)",
+            observedTotalTokens: total,
+            timestamp: timestamp
+        )
     }
 }
 
@@ -742,6 +863,86 @@ public enum KimiWireParser {
                 projectPath: workspacePath,
                 timestamp: timestamp,
                 signalOrigin: .passive
+            )
+
+        default:
+            return nil
+        }
+    }
+
+    public static func parseTokenUsage(
+        line: String,
+        fileURL: URL,
+        fallbackTimestamp: Date
+    ) -> TokenUsageSample? {
+        guard let data = line.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+
+        let sid = sessionID(from: fileURL)
+            ?? (obj["sessionId"] as? String)
+            ?? (obj["session_id"] as? String)
+        guard let sid, !sid.isEmpty else { return nil }
+
+        let envelope = (obj["message"] as? [String: Any]) ?? obj
+        let rawType = (envelope["type"] as? String) ?? (obj["type"] as? String) ?? ""
+        let payload = (envelope["payload"] as? [String: Any])
+            ?? (envelope["data"] as? [String: Any])
+            ?? (obj["payload"] as? [String: Any])
+            ?? (obj["data"] as? [String: Any])
+            ?? envelope
+
+        let timestamp = PassiveLogParsers.parseEpochTimestamp(obj["timestamp"])
+            ?? PassiveLogParsers.parseEpochTimestamp(envelope["timestamp"])
+            ?? fallbackTimestamp
+
+        switch rawType {
+        case "usage.record":
+            let inputOther = PassiveLogParsers.uint64Value(payload["inputOther"] ?? payload["input_other"])
+            let output = PassiveLogParsers.uint64Value(payload["output"])
+            let cacheRead = PassiveLogParsers.uint64Value(payload["inputCacheRead"] ?? payload["input_cache_read"])
+            let cacheCreate = PassiveLogParsers.uint64Value(payload["inputCacheCreation"] ?? payload["input_cache_creation"])
+            let total = inputOther &+ output &+ cacheRead &+ cacheCreate
+            guard total > 0 else { return nil }
+
+            let recordID = (payload["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (envelope["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+
+            return TokenUsageSample(
+                tool: .kimi,
+                scopeKey: "kimi:\(sid):\(recordID)",
+                observedTotalTokens: total,
+                timestamp: timestamp
+            )
+
+        case "StatusUpdate":
+            guard let tokenUsage = (payload["token_usage"] as? [String: Any])
+                ?? (payload["tokenUsage"] as? [String: Any])
+            else { return nil }
+
+            let explicitTotal = PassiveLogParsers.uint64Value(tokenUsage["total_tokens"] ?? tokenUsage["totalTokens"])
+            let kimiParts = PassiveLogParsers.uint64Value(tokenUsage["input_other"] ?? tokenUsage["inputOther"])
+                &+ PassiveLogParsers.uint64Value(tokenUsage["output"])
+                &+ PassiveLogParsers.uint64Value(tokenUsage["input_cache_read"] ?? tokenUsage["inputCacheRead"])
+                &+ PassiveLogParsers.uint64Value(tokenUsage["input_cache_creation"] ?? tokenUsage["inputCacheCreation"])
+            let genericParts = PassiveLogParsers.uint64Value(tokenUsage["input_tokens"] ?? tokenUsage["inputTokens"])
+                &+ PassiveLogParsers.uint64Value(tokenUsage["output_tokens"] ?? tokenUsage["outputTokens"])
+            let total = explicitTotal > 0 ? explicitTotal : (kimiParts > 0 ? kimiParts : genericParts)
+            guard total > 0 else { return nil }
+
+            let recordID = (payload["step_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (payload["turn_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (envelope["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "\(Int64(timestamp.timeIntervalSince1970 * 1000))"
+
+            return TokenUsageSample(
+                tool: .kimi,
+                scopeKey: "kimi:\(sid):\(recordID)",
+                observedTotalTokens: total,
+                timestamp: timestamp
             )
 
         default:

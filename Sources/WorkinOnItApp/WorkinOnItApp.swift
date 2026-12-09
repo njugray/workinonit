@@ -66,6 +66,17 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         agentMonitor = monitor
         Task { await monitor.start() }
 
+        renderer.onControlPanelExpandedChanged = { [weak self] expanded in
+            guard let self, self.isShowing else { return }
+            if expanded {
+                self.cursorHideTask?.cancel()
+                self.cursorHideTask = nil
+                self.showCursorIfNeeded()
+            } else {
+                self.handlePointerActivity()
+            }
+        }
+
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "workin’ on it")
         item.button?.toolTip = "workin’ on it"
@@ -342,10 +353,11 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private func handlePointerActivity() {
         guard isShowing else { return }
         showCursorIfNeeded()
+        renderer.notifyPointerActivity()
         cursorHideTask?.cancel()
         cursorHideTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(2500))
-            guard !Task.isCancelled, let self, self.isShowing else { return }
+            try? await Task.sleep(for: .milliseconds(3000))
+            guard !Task.isCancelled, let self, self.isShowing, !self.renderer.hasExpandedControlPanel else { return }
             self.hideCursorIfNeeded()
         }
     }

@@ -290,11 +290,28 @@ actor PassiveAgentMonitor {
     private var openCodeServiceWaitingSig: [CanonicalSessionKey: String] = [:]
     private var openCodeServiceActiveKeys: Set<CanonicalSessionKey> = []
 
+    private var voyageLedger: VoyageLedger
+    private let voyageLedgerURL: URL
+    private var voyageSaveTask: Task<Void, Never>?
+    private var voyageDirty = false
+
     private var lastEmittedRevision: UInt64?
 
-    init(onSnapshot: @escaping @Sendable (AgentStatusSnapshot) -> Void) {
+    init(
+        onSnapshot: @escaping @Sendable (AgentStatusSnapshot) -> Void,
+        voyageLedgerURL: URL? = nil
+    ) {
         self.roots = MonitoredRoots.defaultRoots()
         self.onSnapshot = onSnapshot
+        let resolvedLedgerURL = voyageLedgerURL ?? Self.defaultVoyageLedgerURL()
+        self.voyageLedgerURL = resolvedLedgerURL
+        let loadedLedger = VoyageLedger.load(from: resolvedLedgerURL)
+        self.voyageLedger = loadedLedger
+
+        var initialTracker = SessionTracker(privacyLevel: .strict)
+        initialTracker.setVoyage(loadedLedger.snapshot())
+        self.tracker = initialTracker
+
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 1.5
         cfg.timeoutIntervalForResource = 1.5
@@ -314,7 +331,7 @@ actor PassiveAgentMonitor {
 
         refreshSourcesAndWatcher()
         coldStartScan()
-        pollSQLiteSources(now: .now, force: true)
+        pollSQLiteSources(now: .now, force: true, baselineOnly: true)
         reconcileAndSweep(now: .now)
         emitIfChanged(now: .now, force: true)
 
@@ -334,16 +351,24 @@ actor PassiveAgentMonitor {
         periodicTask = nil
         watcher?.stop()
         watcher = nil
+        flushVoyageLedgerIfNeeded()
         loopbackSession.invalidateAndCancel()
     }
 
     private func periodicTick() async {
         guard isRunning else { return }
+        let now = Date.now
         refreshSourcesAndWatcher()
         refreshQwenPIDRegistry()
-        pollSQLiteSources(now: .now, force: false)
-        await pollOpenCodeService(now: .now)
+        pollSQLiteSources(now: now, force: false, baselineOnly: false)
+        await pollOpenCodeService(now: now)
         guard isRunning else { return }
+        let beforeWatermarks = voyageLedger.watermarks.count
+        voyageLedger.pruneWatermarks(olderThan: now.addingTimeInterval(-7 * 24 * 60 * 60))
+        if voyageLedger.watermarks.count != beforeWatermarks {
+            voyageDirty = true
+            scheduleVoyageSave()
+        }
         reconcileAndSweep(now: .now)
         emitIfChanged(now: .now, force: false)
     }
@@ -453,7 +478,7 @@ actor PassiveAgentMonitor {
         recentFiles.append(contentsOf: findRecentJSONL(in: roots.cursorProjects, since: cutoff, maxDepth: 6))
 
         for fileURL in recentFiles {
-            ingestFile(fileURL, now: now)
+            ingestFile(fileURL, now: now, baselineOnly: true)
         }
     }
 
@@ -600,7 +625,7 @@ actor PassiveAgentMonitor {
     // MARK: - JSONL Incremental Ingestion
 
     @discardableResult
-    private func ingestFile(_ fileURL: URL, now: Date) -> Bool {
+    private func ingestFile(_ fileURL: URL, now: Date, baselineOnly: Bool = false) -> Bool {
         let standardized = fileURL.resolvingSymlinksInPath().standardizedFileURL
         let lines = tailer.readNewLines(from: standardized)
         guard !lines.isEmpty else { return false }
@@ -622,9 +647,15 @@ actor PassiveAgentMonitor {
 
         for line in lines {
             let event: RawAgentEvent?
+            let tokenSample: TokenUsageSample?
 
             if standardized.path.hasPrefix(claudePrefix) {
                 event = ClaudeTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTime)
+                tokenSample = ClaudeTranscriptParser.parseTokenUsage(
+                    line: line,
+                    fileURL: standardized,
+                    fallbackTimestamp: fallbackTime
+                )
             } else if standardized.path.hasPrefix(codexPrefix) {
                 let parsed = CodexRolloutParser.parse(
                     line: line,
@@ -640,6 +671,12 @@ actor PassiveAgentMonitor {
                     }
                 }
                 event = parsed
+                tokenSample = CodexRolloutParser.parseTokenUsage(
+                    line: line,
+                    fileURL: standardized,
+                    knownSessionID: codexKnownSessionID[standardized],
+                    fallbackTimestamp: fallbackTime
+                )
             } else if let matchedAgyRoot {
                 let convID = AntigravityTranscriptParser.conversationID(from: standardized)
                 let workspace = convID.flatMap { antigravityWorkspaces[$0] }
@@ -662,6 +699,11 @@ actor PassiveAgentMonitor {
                     }
                 }
                 event = parsed
+                tokenSample = AntigravityTranscriptParser.parseTokenUsage(
+                    line: line,
+                    fileURL: standardized,
+                    fallbackTimestamp: fallbackTime
+                )
             } else if standardized.path.hasPrefix(copilotPrefix) {
                 if copilotWorkspaces[standardized] == nil, standardized.lastPathComponent == "events.jsonl" {
                     let yamlURL = standardized.deletingLastPathComponent().appendingPathComponent("workspace.yaml")
@@ -673,6 +715,11 @@ actor PassiveAgentMonitor {
                     line: line,
                     fileURL: standardized,
                     workspacePath: copilotWorkspaces[standardized],
+                    fallbackTimestamp: fallbackTime
+                )
+                tokenSample = CopilotEventsParser.parseTokenUsage(
+                    line: line,
+                    fileURL: standardized,
                     fallbackTimestamp: fallbackTime
                 )
             } else if geminiPrefixes.contains(where: { standardized.path.hasPrefix($0) }) {
@@ -691,19 +738,40 @@ actor PassiveAgentMonitor {
                     geminiKnownSessionID[standardized] = parsed.key.nativeSessionID
                 }
                 event = parsed
+                tokenSample = GeminiTranscriptParser.parseTokenUsage(
+                    line: line,
+                    fileURL: standardized,
+                    knownSessionID: geminiKnownSessionID[standardized],
+                    fallbackTimestamp: fallbackTime
+                )
             } else if standardized.path.hasPrefix(qwenPrefix) {
                 event = QwenTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTime)
+                tokenSample = QwenTranscriptParser.parseTokenUsage(
+                    line: line,
+                    fileURL: standardized,
+                    fallbackTimestamp: fallbackTime
+                )
             } else if standardized.path.hasPrefix(kimiCodePrefix) || standardized.path.hasPrefix(kimiLegacyPrefix) {
                 event = KimiWireParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTime)
+                tokenSample = KimiWireParser.parseTokenUsage(
+                    line: line,
+                    fileURL: standardized,
+                    fallbackTimestamp: fallbackTime
+                )
             } else if standardized.path.hasPrefix(cursorPrefix) {
                 event = CursorTranscriptParser.parse(line: line, fileURL: standardized, fallbackTimestamp: fallbackTime)
+                tokenSample = nil
             } else {
                 event = nil
+                tokenSample = nil
             }
 
             if let event {
                 fileToKey[standardized] = event.key
                 tracker.ingest(event)
+                ingestedAny = true
+            }
+            if let tokenSample, recordTokenUsage(tokenSample, baselineOnly: baselineOnly) {
                 ingestedAny = true
             }
         }
@@ -714,7 +782,7 @@ actor PassiveAgentMonitor {
     // MARK: - SQLite WAL Polling
 
     @discardableResult
-    private func pollSQLiteSources(now: Date, force: Bool) -> Bool {
+    private func pollSQLiteSources(now: Date, force: Bool, baselineOnly: Bool = false) -> Bool {
         let cutoff = now.addingTimeInterval(-Self.coldStartLookback)
         var changed = false
 
@@ -747,7 +815,7 @@ actor PassiveAgentMonitor {
                       )
                 else { continue }
 
-                if ingestSQLiteObservation(obs) {
+                if ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
                     changed = true
                 }
             }
@@ -762,7 +830,7 @@ actor PassiveAgentMonitor {
         ]
 
         for (rawDBURL, tool) in openCodeFamilyDBs {
-            if pollOpenCodeFamilyDB(rawDBURL, tool: tool, cutoff: cutoff, now: now, force: force) {
+            if pollOpenCodeFamilyDB(rawDBURL, tool: tool, cutoff: cutoff, now: now, force: force, baselineOnly: baselineOnly) {
                 changed = true
             }
         }
@@ -779,7 +847,7 @@ actor PassiveAgentMonitor {
                     now: now,
                     pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
                 )
-                for obs in observations where ingestSQLiteObservation(obs) {
+                for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
                     changed = true
                 }
             }
@@ -794,7 +862,8 @@ actor PassiveAgentMonitor {
         tool: AgentToolKind,
         cutoff: Date,
         now: Date,
-        force: Bool
+        force: Bool,
+        baselineOnly: Bool = false
     ) -> Bool {
         let dbURL = rawDBURL.resolvingSymlinksInPath().standardizedFileURL
         guard FileManager.default.fileExists(atPath: dbURL.path) else { return false }
@@ -813,9 +882,12 @@ actor PassiveAgentMonitor {
         for obs in observations {
             // Do not overwrite an active OpenCode 2 loopback approval/form prompt with DB working status.
             if tool == .opencode, openCodeServiceWaitingSig[obs.event.key] != nil {
+                if let tokenSample = obs.tokenUsage, recordTokenUsage(tokenSample, baselineOnly: baselineOnly) {
+                    changed = true
+                }
                 continue
             }
-            if ingestSQLiteObservation(obs) {
+            if ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
                 changed = true
             }
         }
@@ -823,14 +895,64 @@ actor PassiveAgentMonitor {
     }
 
     @discardableResult
-    private func ingestSQLiteObservation(_ obs: SQLiteSessionObservation) -> Bool {
+    private func ingestSQLiteObservation(_ obs: SQLiteSessionObservation, baselineOnly: Bool = false) -> Bool {
         if let pid = obs.ownerPID, pid > 0 {
             sqlitePIDOwners[obs.event.key] = pid
         }
-        guard lastSQLiteSignature[obs.event.key] != obs.signature else { return false }
-        lastSQLiteSignature[obs.event.key] = obs.signature
-        tracker.ingest(obs.event)
-        return true
+        var changed = false
+        if let tokenSample = obs.tokenUsage, recordTokenUsage(tokenSample, baselineOnly: baselineOnly) {
+            changed = true
+        }
+        if lastSQLiteSignature[obs.event.key] != obs.signature {
+            lastSQLiteSignature[obs.event.key] = obs.signature
+            tracker.ingest(obs.event)
+            changed = true
+        }
+        return changed
+    }
+
+    // MARK: - Token Voyage Ledger
+
+    private static func defaultVoyageLedgerURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent("WorkinOnIt", isDirectory: true)
+            .appendingPathComponent("voyage-ledger.json", isDirectory: false)
+    }
+
+    @discardableResult
+    private func recordTokenUsage(_ sample: TokenUsageSample, baselineOnly: Bool) -> Bool {
+        let hadWatermark = voyageLedger.watermarks[sample.scopeKey] != nil
+        let addedDistance = voyageLedger.record(sample, baselineOnly: baselineOnly)
+        if addedDistance {
+            tracker.setVoyage(voyageLedger.snapshot())
+            voyageDirty = true
+            scheduleVoyageSave()
+            return true
+        }
+        if !hadWatermark && baselineOnly {
+            voyageDirty = true
+            scheduleVoyageSave()
+        }
+        return false
+    }
+
+    private func scheduleVoyageSave() {
+        guard voyageSaveTask == nil else { return }
+        voyageSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self else { return }
+            await self.flushVoyageLedgerIfNeeded()
+        }
+    }
+
+    private func flushVoyageLedgerIfNeeded() {
+        voyageSaveTask?.cancel()
+        voyageSaveTask = nil
+        guard voyageDirty else { return }
+        voyageDirty = false
+        try? voyageLedger.save(to: voyageLedgerURL)
     }
 
     // MARK: - OpenCode 2 Loopback Service (~/.local/state/opencode/service.json)

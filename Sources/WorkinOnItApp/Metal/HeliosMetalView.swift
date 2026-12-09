@@ -16,18 +16,26 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
     private let mtkView: MTKView
     private var renderTargets: HeliosViewRenderTargets?
     private var overlayView: HeliosCameraOverlayView?
+    private let onExpandedChanged: ((Bool) -> Void)?
+    private var trackingArea: NSTrackingArea?
     private var isInvalidated = false
+
+    var hasExpandedControlPanel: Bool {
+        overlayView?.hasExpandedPanel ?? false
+    }
 
     init(
         frame: NSRect,
         engine: HeliosMetalEngine,
         screen: DisplayGeometry,
         displays: DisplayTopology,
-        preferences: ThemePreferences
+        preferences: ThemePreferences,
+        onExpandedChanged: ((Bool) -> Void)? = nil
     ) {
         self.engine = engine
         self.screenGeometry = screen
         self.topology = displays
+        self.onExpandedChanged = onExpandedChanged
         self.renderTargets = HeliosViewRenderTargets(device: engine.device)
         self.mtkView = MTKView(frame: CGRect(origin: .zero, size: frame.size), device: engine.device)
 
@@ -68,7 +76,11 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
                     guard let engine else { return (1.0, 0.0, 32.0, false) }
                     let eff = engine.currentEffectiveCamera()
                     return (eff.zoom, eff.yawDeg, eff.pitchDeg, engine.cameraState.autoRotate)
-                }
+                },
+                onHoverAgent: { [weak engine] tool in
+                    engine?.setHighlightedAgent(tool)
+                },
+                onExpandedChanged: onExpandedChanged
             )
             overlay.autoresizingMask = [.width, .height]
             addSubview(overlay)
@@ -86,6 +98,23 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+            self.trackingArea = nil
+        }
+        guard screenGeometry.isHeroDisplay, !isInvalidated else { return }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let scale = window?.backingScaleFactor else { return }
@@ -97,14 +126,28 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
         overlayView?.updatePreferences(preferences)
     }
 
+    func updateStatus(_ snapshot: AgentStatusSnapshot) {
+        overlayView?.updateStatus(snapshot)
+    }
+
+    func notifyPointerActivity() {
+        overlayView?.notifyPointerActivity()
+    }
+
     func invalidate() {
         guard !isInvalidated else { return }
         isInvalidated = true
+        engine.setHighlightedAgent(nil)
         mtkView.isPaused = true
         mtkView.delegate = nil
         engine.removeCameraObserver(self)
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+            self.trackingArea = nil
+        }
         renderTargets?.releaseTargets()
         renderTargets = nil
+        overlayView?.invalidate()
         overlayView?.removeFromSuperview()
         overlayView = nil
         mtkView.removeFromSuperview()
@@ -112,11 +155,26 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
 
     // MARK: - Pointer & Gesture Camera Control (Hero Display)
 
+    override func mouseMoved(with event: NSEvent) {
+        if screenGeometry.isHeroDisplay {
+            overlayView?.notifyPointerActivity()
+        }
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if screenGeometry.isHeroDisplay {
+            overlayView?.notifyPointerActivity()
+        }
+        super.mouseEntered(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard screenGeometry.isHeroDisplay else {
             super.mouseDown(with: event)
             return
         }
+        overlayView?.notifyPointerActivity()
         window?.makeFirstResponder(self)
     }
 
@@ -125,6 +183,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
             super.mouseDragged(with: event)
             return
         }
+        overlayView?.notifyPointerActivity()
         let dx = Double(event.deltaX)
         let dy = Double(event.deltaY)
         let now = Date().timeIntervalSince1970
@@ -150,6 +209,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
             super.scrollWheel(with: event)
             return
         }
+        overlayView?.notifyPointerActivity()
         let delta = Double(event.scrollingDeltaY) * (event.hasPreciseScrollingDeltas ? 0.0045 : 0.035)
         engine.updateCamera({ state in
             state.zoom = HeliosCameraState.clampZoom(state.zoom + delta)
@@ -161,6 +221,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
             super.magnify(with: event)
             return
         }
+        overlayView?.notifyPointerActivity()
         engine.updateCamera({ state in
             state.zoom = HeliosCameraState.clampZoom(state.zoom * (1.0 + Double(event.magnification)))
         }, persist: event.phase == .ended)

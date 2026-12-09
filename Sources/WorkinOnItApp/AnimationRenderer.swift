@@ -4,7 +4,10 @@ import WorkinOnItCore
 @MainActor
 protocol AnimationSurface: AnyObject {
     var view: NSView { get }
+    var hasExpandedControlPanel: Bool { get }
     func updatePreferences(_ preferences: ThemePreferences)
+    func updateStatus(_ snapshot: AgentStatusSnapshot)
+    func notifyPointerActivity()
     func invalidate()
 }
 
@@ -12,6 +15,7 @@ protocol AnimationSurface: AnyObject {
 @MainActor
 private final class FallbackBlackSurface: NSView, AnimationSurface {
     var view: NSView { self }
+    var hasExpandedControlPanel: Bool { false }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -22,6 +26,10 @@ private final class FallbackBlackSurface: NSView, AnimationSurface {
     required init?(coder: NSCoder) { nil }
 
     func updatePreferences(_ preferences: ThemePreferences) {}
+
+    func updateStatus(_ snapshot: AgentStatusSnapshot) {}
+
+    func notifyPointerActivity() {}
 
     func invalidate() {}
 }
@@ -37,6 +45,11 @@ final class AnimationRenderer {
     private let engine = HeliosMetalEngine()
     private var latestSnapshot: AgentStatusSnapshot = .empty()
     private var activeSurfaces: [ObjectIdentifier: WeakSurface] = [:]
+    var onControlPanelExpandedChanged: ((Bool) -> Void)?
+
+    var hasExpandedControlPanel: Bool {
+        activeSurfaces.values.contains { $0.value?.hasExpandedControlPanel == true }
+    }
 
     func makeSurface(
         frame: NSRect,
@@ -54,8 +67,12 @@ final class AnimationRenderer {
             engine: engine,
             screen: screen,
             displays: displays,
-            preferences: preferences
+            preferences: preferences,
+            onExpandedChanged: { [weak self] expanded in
+                self?.onControlPanelExpandedChanged?(expanded)
+            }
         )
+        surface.updateStatus(latestSnapshot)
         pruneReleasedSurfaces()
         activeSurfaces[ObjectIdentifier(surface)] = WeakSurface(surface)
         return surface
@@ -64,6 +81,17 @@ final class AnimationRenderer {
     func publishStatus(_ snapshot: AgentStatusSnapshot) {
         latestSnapshot = snapshot
         engine?.updateStatus(snapshot)
+        pruneReleasedSurfaces()
+        for box in activeSurfaces.values {
+            box.value?.updateStatus(snapshot)
+        }
+    }
+
+    func notifyPointerActivity() {
+        pruneReleasedSurfaces()
+        for box in activeSurfaces.values {
+            box.value?.notifyPointerActivity()
+        }
     }
 
     func updatePreferences(_ preferences: ThemePreferences) {
@@ -75,6 +103,7 @@ final class AnimationRenderer {
     }
 
     func stopAll() {
+        engine?.setHighlightedAgent(nil)
         let surfaces = activeSurfaces.values.compactMap(\.value)
         activeSurfaces.removeAll()
         surfaces.forEach { $0.invalidate() }

@@ -1,23 +1,38 @@
 import AppKit
 import Foundation
+import QuartzCore
 import WorkinOnItCore
 
 /// Hero-display-only AppKit HUD overlay containing:
-/// 1) Floating edge-aware single-word Agent vessel labels
-/// 2) Bottom-right collapsible frosted-glass camera panel (collapsed by default to `视角` pill)
+/// 1) Floating edge-aware Agent vessel labels (with live + hovered trajectory emphasis)
+/// 2) Auto-hiding bottom-right frosted-glass control group (`活动` | `视角`)
+/// 3) Mutually exclusive frosted panels for the Token Voyage Leaderboard (`航行活动`) and Camera controls (`视角控制`)
 @MainActor
 final class HeliosCameraOverlayView: NSView {
+    private enum ActivePanel {
+        case none
+        case activity
+        case camera
+    }
+
     private let onUpdateCamera: (((inout HeliosCameraState) -> Void), Bool) -> Void
     private let onResetCamera: () -> Void
     private let currentEffectiveCamera: () -> (zoom: Float, yawDeg: Float, pitchDeg: Float, autoRotate: Bool)
+    private let onHoverAgent: (AgentToolKind?) -> Void
+    private let onExpandedChanged: ((Bool) -> Void)?
 
     // Floating Agent labels layer (bottom-left AppKit coordinates)
     private let labelsHostLayer = CALayer()
     private var labelSlots: [(container: CALayer, dot: CALayer, text: CATextLayer)] = []
 
-    // Collapsible frosted-glass camera control
-    private let pillEffectView = NSVisualEffectView()
-    private let panelEffectView = NSVisualEffectView()
+    // Unified bottom-right pill bar (default hidden, fades in on mouse activity, hides after 3s stillness)
+    private let controlGroupEffectView = NSVisualEffectView()
+    private let activityPillBtn = NSButton(title: "活动", target: nil, action: nil)
+    private let cameraPillBtn = NSButton(title: "视角", target: nil, action: nil)
+
+    // Camera panel
+    private let cameraPanelEffectView = NSVisualEffectView()
+    private let cameraAccentLayer = CAGradientLayer()
     private let zoomSlider = NSSlider(value: 1.0, minValue: HeliosCameraState.minZoom, maxValue: HeliosCameraState.maxZoom, target: nil, action: nil)
     private let yawSlider = NSSlider(value: 0.0, minValue: -180.0, maxValue: 180.0, target: nil, action: nil)
     private let pitchSlider = NSSlider(value: 32.0, minValue: HeliosCameraState.minPitchDeg, maxValue: HeliosCameraState.maxPitchDeg, target: nil, action: nil)
@@ -26,19 +41,44 @@ final class HeliosCameraOverlayView: NSView {
     private let pitchReadout = NSTextField(labelWithString: "32°")
     private let autoRotateSwitch = NSSwitch()
 
-    private var isExpanded = false
+    // Activity leaderboard panel
+    private let activityPanelEffectView = NSVisualEffectView()
+    private let activityAccentLayer = CAGradientLayer()
+    private let activityCountLabel = NSTextField(labelWithString: "0 个 Agent")
+    private let activityScrollView = NSScrollView()
+    private let activityDocumentView = FlippedDocumentView()
+    private let activityRowsStack = NSStackView()
+    private let activityEmptyView = NSView()
+    private var activityScrollHeightConstraint: NSLayoutConstraint?
+
+    // Dynamic state
+    private var latestSnapshot: AgentStatusSnapshot = .empty()
+    private var activePanel: ActivePanel = .none
+    private var controlsVisible = false
+    private var controlsHideTask: Task<Void, Never>?
     private var lastAutoSyncTime: TimeInterval = 0
+    private var hoveredTool: AgentToolKind?
+    private var rowViewsByTool: [AgentToolKind: VoyageAgentRowView] = [:]
+    private var orderedRowTools: [AgentToolKind] = []
+
+    var hasExpandedPanel: Bool {
+        activePanel != .none
+    }
 
     init(
         frame: NSRect,
         preferences: ThemePreferences,
         onUpdateCamera: @escaping (((inout HeliosCameraState) -> Void), Bool) -> Void,
         onResetCamera: @escaping () -> Void,
-        currentEffectiveCamera: @escaping () -> (zoom: Float, yawDeg: Float, pitchDeg: Float, autoRotate: Bool)
+        currentEffectiveCamera: @escaping () -> (zoom: Float, yawDeg: Float, pitchDeg: Float, autoRotate: Bool),
+        onHoverAgent: @escaping (AgentToolKind?) -> Void,
+        onExpandedChanged: ((Bool) -> Void)? = nil
     ) {
         self.onUpdateCamera = onUpdateCamera
         self.onResetCamera = onResetCamera
         self.currentEffectiveCamera = currentEffectiveCamera
+        self.onHoverAgent = onHoverAgent
+        self.onExpandedChanged = onExpandedChanged
         _ = preferences
         super.init(frame: frame)
 
@@ -46,8 +86,12 @@ final class HeliosCameraOverlayView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
 
         setupLabelsLayer()
-        setupCameraPillAndPanel()
+        setupControlGroup()
+        setupCameraPanel()
+        setupActivityPanel()
+        setupConstraints()
         syncFromCamera(force: true)
+        updateControlPillStyles()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -56,10 +100,14 @@ final class HeliosCameraOverlayView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let localSelf = superview.map { convert(point, from: $0) } ?? point
-        if !pillEffectView.isHidden, let hit = pillEffectView.hitTest(localSelf) {
+        if controlsVisible, controlGroupEffectView.alphaValue > 0.05,
+           let hit = controlGroupEffectView.hitTest(localSelf) {
             return hit
         }
-        if !panelEffectView.isHidden, let hit = panelEffectView.hitTest(localSelf) {
+        if !cameraPanelEffectView.isHidden, let hit = cameraPanelEffectView.hitTest(localSelf) {
+            return hit
+        }
+        if !activityPanelEffectView.isHidden, let hit = activityPanelEffectView.hitTest(localSelf) {
             return hit
         }
         // Let canvas drag-orbit & scroll-zoom pass directly through to HeliosMetalView
@@ -70,6 +118,31 @@ final class HeliosCameraOverlayView: NSView {
         _ = preferences
     }
 
+    func updateStatus(_ snapshot: AgentStatusSnapshot) {
+        latestSnapshot = snapshot
+        if activePanel == .activity {
+            refreshActivityPanel()
+        }
+    }
+
+    func notifyPointerActivity() {
+        if !controlsVisible {
+            controlsVisible = true
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                controlGroupEffectView.animator().alphaValue = 0.90
+            }
+        }
+        scheduleControlsAutoHide()
+    }
+
+    func invalidate() {
+        controlsHideTask?.cancel()
+        controlsHideTask = nil
+        setHoveredTool(nil)
+    }
+
     func updateScale(_ scale: CGFloat) {
         let clamped = max(1.0, scale)
         labelsHostLayer.contentsScale = clamped
@@ -78,10 +151,12 @@ final class HeliosCameraOverlayView: NSView {
             slot.dot.contentsScale = clamped
             slot.text.contentsScale = clamped
         }
+        cameraAccentLayer.contentsScale = clamped
+        activityAccentLayer.contentsScale = clamped
     }
 
     func syncFromCamera(force: Bool = false) {
-        guard isExpanded || force else { return }
+        guard activePanel == .camera || force else { return }
         let now = Date().timeIntervalSince1970
         if !force, now - lastAutoSyncTime < 0.10 { return }
         lastAutoSyncTime = now
@@ -110,9 +185,9 @@ final class HeliosCameraOverlayView: NSView {
                 continue
             }
             let item = labels[index]
-            let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            let font = NSFont.systemFont(ofSize: 11.5, weight: item.isHighlighted ? .semibold : .medium)
             let textSize = (item.label as NSString).size(withAttributes: [.font: font])
-            let textW = ceil(textSize.width) + 6
+            let textW = ceil(textSize.width) + 8
             let textH: CGFloat = 16
 
             let flipLeft = item.point.x > viewW - (textW + 24)
@@ -124,20 +199,38 @@ final class HeliosCameraOverlayView: NSView {
             slot.container.isHidden = false
             slot.container.frame = CGRect(x: labelX, y: clampedY - textH * 0.5, width: textW, height: textH)
 
-            let dotX: CGFloat = flipLeft ? textW - 4 : -4
-            slot.dot.frame = CGRect(x: dotX, y: (textH - 4) * 0.5, width: 4, height: 4)
-            slot.dot.backgroundColor = item.srgbColor.withAlphaComponent(item.state == .completed ? 0.55 : 0.85).cgColor
+            let dotSize: CGFloat = item.isHighlighted ? 5.0 : 4.0
+            let dotX: CGFloat = flipLeft ? textW - dotSize : -dotSize
+            slot.dot.frame = CGRect(x: dotX, y: (textH - dotSize) * 0.5, width: dotSize, height: dotSize)
+            slot.dot.cornerRadius = dotSize * 0.5
 
+            let dotAlpha: CGFloat
+            let textAlpha: CGFloat
+            if item.isHighlighted {
+                dotAlpha = 0.98
+                textAlpha = 0.98
+            } else if item.isDimmed {
+                dotAlpha = 0.25
+                textAlpha = 0.24
+            } else {
+                dotAlpha = item.state == .completed ? 0.55 : 0.85
+                textAlpha = (item.state == .waiting || item.state == .error) ? 0.82 : 0.72
+            }
+
+            slot.dot.backgroundColor = item.srgbColor.withAlphaComponent(dotAlpha).cgColor
+            slot.text.font = font
             slot.text.string = item.label
             slot.text.frame = CGRect(x: flipLeft ? -6 : 4, y: -1, width: textW, height: textH)
             slot.text.alignmentMode = flipLeft ? .right : .left
-            let alpha: CGFloat = (item.state == .waiting || item.state == .error) ? 0.82 : 0.72
-            slot.text.foregroundColor = NSColor(white: 0.94, alpha: alpha).cgColor
+            let tint = item.isHighlighted
+                ? NSColor(srgbRed: 0.98, green: 0.94, blue: 0.84, alpha: textAlpha)
+                : NSColor(white: 0.94, alpha: textAlpha)
+            slot.text.foregroundColor = tint.cgColor
         }
 
         CATransaction.commit()
 
-        if isExpanded {
+        if activePanel == .camera {
             let cam = currentEffectiveCamera()
             if cam.autoRotate {
                 syncFromCamera(force: false)
@@ -148,6 +241,8 @@ final class HeliosCameraOverlayView: NSView {
     override func layout() {
         super.layout()
         labelsHostLayer.frame = bounds
+        layoutAccentBar(cameraAccentLayer, in: cameraPanelEffectView)
+        layoutAccentBar(activityAccentLayer, in: activityPanelEffectView)
     }
 
     // MARK: - Private Setup
@@ -159,7 +254,7 @@ final class HeliosCameraOverlayView: NSView {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
 
-        for _ in 0..<AgentVesselSlot.slots.count {
+        for _ in 0..<(AgentVesselSlot.slots.count + 2) {
             let container = CALayer()
             container.isHidden = true
             container.contentsScale = scale
@@ -184,7 +279,7 @@ final class HeliosCameraOverlayView: NSView {
         }
     }
 
-    private func configureGlass(_ view: NSVisualEffectView, radius: CGFloat) {
+    private func configureGlass(_ view: NSVisualEffectView, radius: CGFloat, borderAlpha: CGFloat = 0.18) {
         view.material = .hudWindow
         view.blendingMode = .withinWindow
         view.state = .active
@@ -192,52 +287,109 @@ final class HeliosCameraOverlayView: NSView {
         view.wantsLayer = true
         view.layer?.cornerRadius = radius
         view.layer?.masksToBounds = true
-        view.layer?.borderWidth = 1.0
-        view.layer?.borderColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+        view.layer?.backgroundColor = NSColor(srgbRed: 0.055, green: 0.060, blue: 0.075, alpha: 0.44).cgColor
+        view.layer?.borderWidth = 0.75
+        view.layer?.borderColor = NSColor(srgbRed: 0.96, green: 0.88, blue: 0.70, alpha: borderAlpha).cgColor
         view.translatesAutoresizingMaskIntoConstraints = false
     }
 
-    private func setupCameraPillAndPanel() {
-        configureGlass(pillEffectView, radius: 15)
-        pillEffectView.alphaValue = 0.80
+    private func installEclipseAccentBar(on panel: NSVisualEffectView, layer accentLayer: CAGradientLayer) {
+        accentLayer.colors = [
+            NSColor.clear.cgColor,
+            NSColor(srgbRed: 0.910, green: 0.757, blue: 0.431, alpha: 0.65).cgColor,
+            NSColor(srgbRed: 0.973, green: 0.886, blue: 0.667, alpha: 0.90).cgColor,
+            NSColor(srgbRed: 0.910, green: 0.757, blue: 0.431, alpha: 0.65).cgColor,
+            NSColor.clear.cgColor,
+        ]
+        accentLayer.locations = [0.0, 0.16, 0.50, 0.84, 1.0]
+        accentLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        accentLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+        panel.layer?.addSublayer(accentLayer)
+    }
 
-        let pillBtn = NSButton(title: "视角", target: self, action: #selector(expandPanel))
-        pillBtn.isBordered = false
-        pillBtn.alignment = .center
-        pillBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        pillBtn.contentTintColor = NSColor(white: 0.94, alpha: 0.86)
-        pillBtn.translatesAutoresizingMaskIntoConstraints = false
-        pillEffectView.addSubview(pillBtn)
+    private func layoutAccentBar(_ accentLayer: CAGradientLayer, in panel: NSVisualEffectView) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let w = max(0, panel.bounds.width - 24)
+        accentLayer.frame = CGRect(x: 12, y: max(0, panel.bounds.height - 1.5), width: w, height: 1.5)
+        CATransaction.commit()
+    }
 
-        configureGlass(panelEffectView, radius: 14)
-        panelEffectView.isHidden = true
-        panelEffectView.alphaValue = 0.94
+    private func setupControlGroup() {
+        configureGlass(controlGroupEffectView, radius: 16, borderAlpha: 0.20)
+        controlGroupEffectView.alphaValue = 0.0
+
+        func configurePillButton(_ button: NSButton, title: String, symbolName: String, action: Selector) {
+            button.title = title
+            button.target = self
+            button.action = action
+            button.isBordered = false
+            button.alignment = .center
+            button.imagePosition = .imageLeading
+            button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium)) {
+                button.image = symbol
+            }
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 11.5
+            button.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        configurePillButton(activityPillBtn, title: "活动", symbolName: "paperplane", action: #selector(toggleActivityPanel))
+        configurePillButton(cameraPillBtn, title: "视角", symbolName: "viewfinder", action: #selector(toggleCameraPanel))
+
+        let divider = NSView()
+        divider.wantsLayer = true
+        divider.layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.88, blue: 0.70, alpha: 0.18).cgColor
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        controlGroupEffectView.addSubview(activityPillBtn)
+        controlGroupEffectView.addSubview(divider)
+        controlGroupEffectView.addSubview(cameraPillBtn)
+        addSubview(controlGroupEffectView)
+
+        NSLayoutConstraint.activate([
+            activityPillBtn.leadingAnchor.constraint(equalTo: controlGroupEffectView.leadingAnchor, constant: 4),
+            activityPillBtn.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
+            activityPillBtn.widthAnchor.constraint(equalToConstant: 66),
+            activityPillBtn.heightAnchor.constraint(equalToConstant: 24),
+
+            divider.leadingAnchor.constraint(equalTo: activityPillBtn.trailingAnchor, constant: 4),
+            divider.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            divider.heightAnchor.constraint(equalToConstant: 14),
+
+            cameraPillBtn.leadingAnchor.constraint(equalTo: divider.trailingAnchor, constant: 4),
+            cameraPillBtn.trailingAnchor.constraint(equalTo: controlGroupEffectView.trailingAnchor, constant: -4),
+            cameraPillBtn.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
+            cameraPillBtn.widthAnchor.constraint(equalToConstant: 66),
+            cameraPillBtn.heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+
+    private func setupCameraPanel() {
+        configureGlass(cameraPanelEffectView, radius: 14, borderAlpha: 0.18)
+        installEclipseAccentBar(on: cameraPanelEffectView, layer: cameraAccentLayer)
+        cameraPanelEffectView.isHidden = true
+        cameraPanelEffectView.alphaValue = 0.96
 
         let headerView = NSView()
         headerView.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = NSTextField(labelWithString: "视角控制")
-        titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = NSColor(white: 0.95, alpha: 0.88)
+        titleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleLabel.textColor = NSColor(srgbRed: 0.965, green: 0.953, blue: 0.925, alpha: 0.94)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let collapseBtn = NSButton(title: "收起", target: self, action: #selector(collapsePanel))
-        collapseBtn.isBordered = false
-        collapseBtn.alignment = .center
-        collapseBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        collapseBtn.contentTintColor = NSColor(white: 0.90, alpha: 0.86)
-        collapseBtn.wantsLayer = true
-        collapseBtn.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.12).cgColor
-        collapseBtn.layer?.cornerRadius = 6
-        collapseBtn.translatesAutoresizingMaskIntoConstraints = false
-
+        let collapseBtn = makeCollapseButton()
         headerView.addSubview(titleLabel)
         headerView.addSubview(collapseBtn)
 
         func makeSliderRow(label: String, slider: NSSlider, readout: NSTextField, action: Selector) -> NSStackView {
             let nameLabel = NSTextField(labelWithString: label)
             nameLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-            nameLabel.textColor = NSColor(white: 0.88, alpha: 0.76)
+            nameLabel.textColor = NSColor(white: 0.88, alpha: 0.78)
             nameLabel.widthAnchor.constraint(equalToConstant: 32).isActive = true
 
             slider.target = self
@@ -247,7 +399,7 @@ final class HeliosCameraOverlayView: NSView {
             slider.widthAnchor.constraint(equalToConstant: 138).isActive = true
 
             readout.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-            readout.textColor = NSColor(white: 0.92, alpha: 0.82)
+            readout.textColor = NSColor(white: 0.92, alpha: 0.84)
             readout.alignment = .right
             readout.widthAnchor.constraint(equalToConstant: 44).isActive = true
 
@@ -267,7 +419,7 @@ final class HeliosCameraOverlayView: NSView {
 
         let autoLabel = NSTextField(labelWithString: "自动旋转")
         autoLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-        autoLabel.textColor = NSColor(white: 0.88, alpha: 0.76)
+        autoLabel.textColor = NSColor(white: 0.88, alpha: 0.78)
         autoLabel.translatesAutoresizingMaskIntoConstraints = false
 
         autoRotateSwitch.target = self
@@ -279,9 +431,9 @@ final class HeliosCameraOverlayView: NSView {
         resetBtn.isBordered = false
         resetBtn.alignment = .center
         resetBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        resetBtn.contentTintColor = NSColor(calibratedRed: 0.56, green: 0.78, blue: 1.0, alpha: 0.92)
+        resetBtn.contentTintColor = NSColor(srgbRed: 0.965, green: 0.863, blue: 0.604, alpha: 0.95)
         resetBtn.wantsLayer = true
-        resetBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.56, green: 0.78, blue: 1.0, alpha: 0.14).cgColor
+        resetBtn.layer?.backgroundColor = NSColor(srgbRed: 0.925, green: 0.761, blue: 0.424, alpha: 0.16).cgColor
         resetBtn.layer?.cornerRadius = 6
         resetBtn.translatesAutoresizingMaskIntoConstraints = false
 
@@ -294,30 +446,14 @@ final class HeliosCameraOverlayView: NSView {
         stack.alignment = .leading
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        panelEffectView.addSubview(stack)
-
-        addSubview(pillEffectView)
-        addSubview(panelEffectView)
+        cameraPanelEffectView.addSubview(stack)
+        addSubview(cameraPanelEffectView)
 
         NSLayoutConstraint.activate([
-            pillBtn.topAnchor.constraint(equalTo: pillEffectView.topAnchor),
-            pillBtn.bottomAnchor.constraint(equalTo: pillEffectView.bottomAnchor),
-            pillBtn.leadingAnchor.constraint(equalTo: pillEffectView.leadingAnchor),
-            pillBtn.trailingAnchor.constraint(equalTo: pillEffectView.trailingAnchor),
-            pillBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 58),
-            pillBtn.heightAnchor.constraint(equalToConstant: 30),
-
-            pillEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
-            pillEffectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
-
-            panelEffectView.widthAnchor.constraint(equalToConstant: 268),
-            panelEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
-            panelEffectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
-
-            stack.topAnchor.constraint(equalTo: panelEffectView.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: panelEffectView.bottomAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: panelEffectView.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: panelEffectView.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: cameraPanelEffectView.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: cameraPanelEffectView.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: cameraPanelEffectView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: cameraPanelEffectView.trailingAnchor, constant: -14),
 
             headerView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             headerView.heightAnchor.constraint(equalToConstant: 26),
@@ -325,8 +461,8 @@ final class HeliosCameraOverlayView: NSView {
             titleLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
             collapseBtn.trailingAnchor.constraint(equalTo: headerView.trailingAnchor),
             collapseBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
-            collapseBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 50),
-            collapseBtn.heightAnchor.constraint(equalToConstant: 24),
+            collapseBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            collapseBtn.heightAnchor.constraint(equalToConstant: 23),
 
             footerView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             footerView.heightAnchor.constraint(equalToConstant: 26),
@@ -336,24 +472,442 @@ final class HeliosCameraOverlayView: NSView {
             autoRotateSwitch.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
             resetBtn.trailingAnchor.constraint(equalTo: footerView.trailingAnchor),
             resetBtn.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
-            resetBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 46),
-            resetBtn.heightAnchor.constraint(equalToConstant: 24),
+            resetBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            resetBtn.heightAnchor.constraint(equalToConstant: 23),
         ])
+    }
+
+    private func setupActivityPanel() {
+        configureGlass(activityPanelEffectView, radius: 14, borderAlpha: 0.18)
+        installEclipseAccentBar(on: activityPanelEffectView, layer: activityAccentLayer)
+        activityPanelEffectView.isHidden = true
+        activityPanelEffectView.alphaValue = 0.96
+
+        let headerView = NSView()
+        headerView.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = NSTextField(labelWithString: "航行活动")
+        titleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleLabel.textColor = NSColor(srgbRed: 0.965, green: 0.953, blue: 0.925, alpha: 0.94)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        activityCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        activityCountLabel.textColor = NSColor(srgbRed: 0.925, green: 0.776, blue: 0.471, alpha: 0.80)
+        activityCountLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let collapseBtn = makeCollapseButton()
+        headerView.addSubview(titleLabel)
+        headerView.addSubview(activityCountLabel)
+        headerView.addSubview(collapseBtn)
+
+        let topSeparator = makeHairlineSeparator()
+
+        let bodyContainer = NSView()
+        bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        activityScrollView.drawsBackground = false
+        activityScrollView.backgroundColor = .clear
+        activityScrollView.hasVerticalScroller = true
+        activityScrollView.hasHorizontalScroller = false
+        activityScrollView.autohidesScrollers = true
+        activityScrollView.scrollerStyle = .overlay
+        activityScrollView.borderType = .noBorder
+        activityScrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        activityDocumentView.translatesAutoresizingMaskIntoConstraints = false
+        activityScrollView.documentView = activityDocumentView
+
+        activityRowsStack.orientation = .vertical
+        activityRowsStack.alignment = .leading
+        activityRowsStack.spacing = 5
+        activityRowsStack.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        activityRowsStack.translatesAutoresizingMaskIntoConstraints = false
+        activityDocumentView.addSubview(activityRowsStack)
+
+        activityEmptyView.translatesAutoresizingMaskIntoConstraints = false
+        activityEmptyView.isHidden = true
+
+        let emptyTitle = NSTextField(labelWithString: "尚无航行记录")
+        emptyTitle.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        emptyTitle.textColor = NSColor(srgbRed: 0.95, green: 0.93, blue: 0.89, alpha: 0.78)
+        emptyTitle.alignment = .center
+        emptyTitle.translatesAutoresizingMaskIntoConstraints = false
+
+        let emptySubtitle = NSTextField(wrappingLabelWithString: "检测到 Agent 消耗 Token 后，将按 1 Token = 1 m 累计里程")
+        emptySubtitle.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        emptySubtitle.textColor = NSColor(white: 0.82, alpha: 0.56)
+        emptySubtitle.alignment = .center
+        emptySubtitle.maximumNumberOfLines = 2
+        emptySubtitle.translatesAutoresizingMaskIntoConstraints = false
+
+        activityEmptyView.addSubview(emptyTitle)
+        activityEmptyView.addSubview(emptySubtitle)
+
+        bodyContainer.addSubview(activityScrollView)
+        bodyContainer.addSubview(activityEmptyView)
+
+        let bottomSeparator = makeHairlineSeparator()
+
+        let footerView = NSView()
+        footerView.translatesAutoresizingMaskIntoConstraints = false
+
+        let hintLabel = NSTextField(labelWithString: "悬浮可查看 3D 飞行轨迹")
+        hintLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        hintLabel.textColor = NSColor(srgbRed: 0.94, green: 0.83, blue: 0.58, alpha: 0.72)
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let scaleLabel = NSTextField(labelWithString: "1 Token = 1 m")
+        scaleLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        scaleLabel.textColor = NSColor(white: 0.85, alpha: 0.52)
+        scaleLabel.alignment = .right
+        scaleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        footerView.addSubview(hintLabel)
+        footerView.addSubview(scaleLabel)
+
+        activityPanelEffectView.addSubview(headerView)
+        activityPanelEffectView.addSubview(topSeparator)
+        activityPanelEffectView.addSubview(bodyContainer)
+        activityPanelEffectView.addSubview(bottomSeparator)
+        activityPanelEffectView.addSubview(footerView)
+        addSubview(activityPanelEffectView)
+
+        let heightConstraint = bodyContainer.heightAnchor.constraint(equalToConstant: 104)
+        activityScrollHeightConstraint = heightConstraint
+
+        NSLayoutConstraint.activate([
+            headerView.topAnchor.constraint(equalTo: activityPanelEffectView.topAnchor, constant: 6),
+            headerView.leadingAnchor.constraint(equalTo: activityPanelEffectView.leadingAnchor, constant: 14),
+            headerView.trailingAnchor.constraint(equalTo: activityPanelEffectView.trailingAnchor, constant: -14),
+            headerView.heightAnchor.constraint(equalToConstant: 32),
+
+            titleLabel.leadingAnchor.constraint(equalTo: headerView.leadingAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+
+            activityCountLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
+            activityCountLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor, constant: 0.5),
+
+            collapseBtn.trailingAnchor.constraint(equalTo: headerView.trailingAnchor),
+            collapseBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            collapseBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            collapseBtn.heightAnchor.constraint(equalToConstant: 23),
+
+            topSeparator.topAnchor.constraint(equalTo: headerView.bottomAnchor, constant: 2),
+            topSeparator.leadingAnchor.constraint(equalTo: activityPanelEffectView.leadingAnchor, constant: 12),
+            topSeparator.trailingAnchor.constraint(equalTo: activityPanelEffectView.trailingAnchor, constant: -12),
+            topSeparator.heightAnchor.constraint(equalToConstant: 1),
+
+            bodyContainer.topAnchor.constraint(equalTo: topSeparator.bottomAnchor, constant: 6),
+            bodyContainer.leadingAnchor.constraint(equalTo: activityPanelEffectView.leadingAnchor, constant: 10),
+            bodyContainer.trailingAnchor.constraint(equalTo: activityPanelEffectView.trailingAnchor, constant: -10),
+            heightConstraint,
+
+            activityScrollView.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            activityScrollView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+            activityScrollView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            activityScrollView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+
+            activityDocumentView.topAnchor.constraint(equalTo: activityScrollView.contentView.topAnchor),
+            activityDocumentView.leadingAnchor.constraint(equalTo: activityScrollView.contentView.leadingAnchor),
+            activityDocumentView.trailingAnchor.constraint(equalTo: activityScrollView.contentView.trailingAnchor),
+            activityDocumentView.widthAnchor.constraint(equalTo: activityScrollView.contentView.widthAnchor),
+
+            activityRowsStack.topAnchor.constraint(equalTo: activityDocumentView.topAnchor),
+            activityRowsStack.bottomAnchor.constraint(equalTo: activityDocumentView.bottomAnchor),
+            activityRowsStack.leadingAnchor.constraint(equalTo: activityDocumentView.leadingAnchor),
+            activityRowsStack.trailingAnchor.constraint(equalTo: activityDocumentView.trailingAnchor),
+
+            activityEmptyView.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            activityEmptyView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+            activityEmptyView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            activityEmptyView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+
+            emptyTitle.centerXAnchor.constraint(equalTo: activityEmptyView.centerXAnchor),
+            emptyTitle.centerYAnchor.constraint(equalTo: activityEmptyView.centerYAnchor, constant: -13),
+            emptySubtitle.topAnchor.constraint(equalTo: emptyTitle.bottomAnchor, constant: 5),
+            emptySubtitle.leadingAnchor.constraint(equalTo: activityEmptyView.leadingAnchor, constant: 18),
+            emptySubtitle.trailingAnchor.constraint(equalTo: activityEmptyView.trailingAnchor, constant: -18),
+
+            bottomSeparator.topAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: 6),
+            bottomSeparator.leadingAnchor.constraint(equalTo: activityPanelEffectView.leadingAnchor, constant: 12),
+            bottomSeparator.trailingAnchor.constraint(equalTo: activityPanelEffectView.trailingAnchor, constant: -12),
+            bottomSeparator.heightAnchor.constraint(equalToConstant: 1),
+
+            footerView.topAnchor.constraint(equalTo: bottomSeparator.bottomAnchor, constant: 2),
+            footerView.bottomAnchor.constraint(equalTo: activityPanelEffectView.bottomAnchor, constant: -6),
+            footerView.leadingAnchor.constraint(equalTo: activityPanelEffectView.leadingAnchor, constant: 14),
+            footerView.trailingAnchor.constraint(equalTo: activityPanelEffectView.trailingAnchor, constant: -14),
+            footerView.heightAnchor.constraint(equalToConstant: 24),
+
+            hintLabel.leadingAnchor.constraint(equalTo: footerView.leadingAnchor),
+            hintLabel.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+
+            scaleLabel.trailingAnchor.constraint(equalTo: footerView.trailingAnchor),
+            scaleLabel.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+        ])
+    }
+
+    private func setupConstraints() {
+        NSLayoutConstraint.activate([
+            controlGroupEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            controlGroupEffectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            controlGroupEffectView.heightAnchor.constraint(equalToConstant: 32),
+
+            cameraPanelEffectView.widthAnchor.constraint(equalToConstant: 268),
+            cameraPanelEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            cameraPanelEffectView.bottomAnchor.constraint(equalTo: controlGroupEffectView.topAnchor, constant: -10),
+
+            activityPanelEffectView.widthAnchor.constraint(equalToConstant: 308),
+            activityPanelEffectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            activityPanelEffectView.bottomAnchor.constraint(equalTo: controlGroupEffectView.topAnchor, constant: -10),
+        ])
+    }
+
+    private func makeCollapseButton() -> NSButton {
+        let btn = NSButton(title: "收起", target: self, action: #selector(collapsePanel))
+        btn.isBordered = false
+        btn.alignment = .center
+        btn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        btn.contentTintColor = NSColor(white: 0.90, alpha: 0.86)
+        btn.wantsLayer = true
+        btn.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.11).cgColor
+        btn.layer?.cornerRadius = 6
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        return btn
+    }
+
+    private func makeHairlineSeparator() -> NSView {
+        let line = NSView()
+        line.wantsLayer = true
+        line.layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.88, blue: 0.70, alpha: 0.10).cgColor
+        line.translatesAutoresizingMaskIntoConstraints = false
+        return line
+    }
+
+    // MARK: - Controls Visibility & Panel Switching
+
+    private func scheduleControlsAutoHide() {
+        controlsHideTask?.cancel()
+        guard activePanel == .none else { return }
+        controlsHideTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(3000))
+            guard !Task.isCancelled, let self, self.activePanel == .none else { return }
+            if self.isPointerInsideControlUI() {
+                self.scheduleControlsAutoHide()
+                return
+            }
+            self.hideControlsAnimated()
+        }
+    }
+
+    private func hideControlsAnimated() {
+        controlsVisible = false
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.45
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            controlGroupEffectView.animator().alphaValue = 0.0
+        }
+    }
+
+    private func isPointerInsideControlUI() -> Bool {
+        guard let window else { return false }
+        let pt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if controlsVisible, controlGroupEffectView.frame.contains(pt) {
+            return true
+        }
+        if !activityPanelEffectView.isHidden, activityPanelEffectView.frame.contains(pt) {
+            return true
+        }
+        if !cameraPanelEffectView.isHidden, cameraPanelEffectView.frame.contains(pt) {
+            return true
+        }
+        return false
+    }
+
+    private func setActivePanel(_ next: ActivePanel) {
+        let wasExpanded = activePanel != .none
+        let isExpandedNow = next != .none
+
+        activePanel = next
+        activityPanelEffectView.isHidden = (next != .activity)
+        cameraPanelEffectView.isHidden = (next != .camera)
+        updateControlPillStyles()
+
+        if next != .activity {
+            setHoveredTool(nil)
+        }
+        if next == .camera {
+            syncFromCamera(force: true)
+        } else if next == .activity {
+            refreshActivityPanel()
+        }
+
+        if isExpandedNow {
+            controlsHideTask?.cancel()
+            controlsHideTask = nil
+            if !controlsVisible {
+                controlsVisible = true
+                controlGroupEffectView.alphaValue = 0.90
+            }
+        } else {
+            notifyPointerActivity()
+        }
+
+        if wasExpanded != isExpandedNow {
+            onExpandedChanged?(isExpandedNow)
+        }
+    }
+
+    private func updateControlPillStyles() {
+        func apply(button: NSButton, isSelected: Bool) {
+            if isSelected {
+                button.layer?.backgroundColor = NSColor(srgbRed: 0.925, green: 0.761, blue: 0.424, alpha: 0.22).cgColor
+                button.contentTintColor = NSColor(srgbRed: 0.965, green: 0.863, blue: 0.604, alpha: 0.98)
+            } else {
+                button.layer?.backgroundColor = NSColor.clear.cgColor
+                button.contentTintColor = NSColor(srgbRed: 0.957, green: 0.949, blue: 0.933, alpha: 0.84)
+            }
+        }
+        apply(button: activityPillBtn, isSelected: activePanel == .activity)
+        apply(button: cameraPillBtn, isSelected: activePanel == .camera)
+    }
+
+    // MARK: - Activity Leaderboard Reuse & Hover Handling
+
+    private func refreshActivityPanel() {
+        let ships = latestSnapshot.voyage.ships
+        activityCountLabel.stringValue = "\(ships.count) 个 Agent"
+
+        if ships.isEmpty {
+            activityEmptyView.isHidden = false
+            activityScrollView.isHidden = true
+            activityScrollHeightConstraint?.constant = 104
+            orderedRowTools = []
+            for view in activityRowsStack.arrangedSubviews {
+                activityRowsStack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            if hoveredTool != nil {
+                setHoveredTool(nil)
+            }
+            return
+        }
+
+        activityEmptyView.isHidden = true
+        activityScrollView.isHidden = false
+
+        let targetHeight = min(
+            308,
+            CGFloat(ships.count) * VoyageAgentRowView.rowHeight + CGFloat(max(0, ships.count - 1)) * 5.0 + 8.0
+        )
+        activityScrollHeightConstraint?.constant = targetHeight
+
+        let liveStates = resolvedToolStates(from: latestSnapshot.sessions)
+        let newOrder = ships.map(\.tool)
+
+        if newOrder != orderedRowTools {
+            for existing in activityRowsStack.arrangedSubviews {
+                activityRowsStack.removeArrangedSubview(existing)
+                existing.removeFromSuperview()
+            }
+            orderedRowTools = newOrder
+            for ship in ships {
+                let rowView = rowViewsByTool[ship.tool] ?? createRowView(for: ship.tool)
+                activityRowsStack.addArrangedSubview(rowView)
+                rowView.widthAnchor.constraint(equalTo: activityRowsStack.widthAnchor).isActive = true
+            }
+        }
+
+        for (idx, ship) in ships.enumerated() {
+            let rowView = rowViewsByTool[ship.tool] ?? createRowView(for: ship.tool)
+            let state = liveStates[ship.tool] ?? .idle
+            rowView.configure(
+                rank: idx + 1,
+                ship: ship,
+                state: state,
+                accentColor: Self.srgbColor(for: ship.tool),
+                isHovered: hoveredTool == ship.tool
+            )
+        }
+
+        if let hoveredTool, !newOrder.contains(hoveredTool) {
+            setHoveredTool(nil)
+        }
+    }
+
+    private func createRowView(for tool: AgentToolKind) -> VoyageAgentRowView {
+        let row = VoyageAgentRowView(tool: tool) { [weak self] hoveredTarget, entered in
+            self?.handleRowHover(tool: hoveredTarget, entered: entered)
+        }
+        rowViewsByTool[tool] = row
+        return row
+    }
+
+    private func handleRowHover(tool: AgentToolKind, entered: Bool) {
+        if entered {
+            if hoveredTool != tool {
+                setHoveredTool(tool)
+            }
+        } else if hoveredTool == tool {
+            setHoveredTool(nil)
+        }
+    }
+
+    private func setHoveredTool(_ nextTool: AgentToolKind?) {
+        guard hoveredTool != nextTool else { return }
+        if let prev = hoveredTool {
+            rowViewsByTool[prev]?.setHovered(false)
+        }
+        hoveredTool = nextTool
+        if let nextTool {
+            rowViewsByTool[nextTool]?.setHovered(true)
+        }
+        onHoverAgent(nextTool)
+    }
+
+    private func resolvedToolStates(from sessions: [AgentSessionSnapshot]) -> [AgentToolKind: AgentSessionState] {
+        func priority(_ s: AgentSessionState) -> Int {
+            switch s {
+            case .error: 5
+            case .waiting: 4
+            case .working: 3
+            case .completed: 2
+            case .idle: 1
+            }
+        }
+        var result: [AgentToolKind: AgentSessionState] = [:]
+        for session in sessions {
+            if let existing = result[session.tool] {
+                if priority(session.state) > priority(existing) {
+                    result[session.tool] = session.state
+                }
+            } else {
+                result[session.tool] = session.state
+            }
+        }
+        return result
+    }
+
+    private static func srgbColor(for tool: AgentToolKind) -> NSColor {
+        let lin = AgentVesselMath.linearColor(for: tool)
+        let r = CGFloat(powf(max(0, lin.x), 1.0 / 2.2))
+        let g = CGFloat(powf(max(0, lin.y), 1.0 / 2.2))
+        let b = CGFloat(powf(max(0, lin.z), 1.0 / 2.2))
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
     }
 
     // MARK: - Actions
 
-    @objc private func expandPanel() {
-        isExpanded = true
-        pillEffectView.isHidden = true
-        panelEffectView.isHidden = false
-        syncFromCamera(force: true)
+    @objc private func toggleActivityPanel() {
+        setActivePanel(activePanel == .activity ? .none : .activity)
+    }
+
+    @objc private func toggleCameraPanel() {
+        setActivePanel(activePanel == .camera ? .none : .camera)
     }
 
     @objc private func collapsePanel() {
-        isExpanded = false
-        panelEffectView.isHidden = true
-        pillEffectView.isHidden = false
+        setActivePanel(.none)
     }
 
     @objc private func zoomChanged() {
@@ -395,5 +949,254 @@ final class HeliosCameraOverlayView: NSView {
     @objc private func resetPressed() {
         onResetCamera()
         syncFromCamera(force: true)
+    }
+}
+
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+private final class VoyageAgentRowView: NSView {
+    static let rowHeight: CGFloat = 58
+
+    private let tool: AgentToolKind
+    private let onHoverChanged: (AgentToolKind, Bool) -> Void
+
+    private let rankLabel = NSTextField(labelWithString: "#1")
+    private let dotView = NSView()
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let badgeLabel = NSTextField(labelWithString: "")
+    private let badgeContainer = NSView()
+    private let distanceLabel = NSTextField(labelWithString: "")
+    private let milestoneLabel = NSTextField(labelWithString: "")
+    private let progressTrackView = NSView()
+    private let progressFillView = NSView()
+
+    private var accentColor: NSColor = .white
+    private var progressFraction: CGFloat = 0
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    init(tool: AgentToolKind, onHoverChanged: @escaping (AgentToolKind, Bool) -> Void) {
+        self.tool = tool
+        self.onHoverChanged = onHoverChanged
+        super.init(frame: .zero)
+
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.75
+        translatesAutoresizingMaskIntoConstraints = false
+
+        rankLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+        rankLabel.alignment = .left
+        rankLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = 3.5
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+
+        nameLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        nameLabel.textColor = NSColor(srgbRed: 0.965, green: 0.953, blue: 0.925, alpha: 0.94)
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        badgeContainer.wantsLayer = true
+        badgeContainer.layer?.cornerRadius = 5
+        badgeContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        badgeLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        badgeLabel.alignment = .center
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainer.addSubview(badgeLabel)
+
+        distanceLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        distanceLabel.textColor = NSColor(srgbRed: 0.965, green: 0.945, blue: 0.895, alpha: 0.96)
+        distanceLabel.alignment = .right
+        distanceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        distanceLabel.setContentHuggingPriority(.required, for: .horizontal)
+        distanceLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        milestoneLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+        milestoneLabel.textColor = NSColor(white: 0.86, alpha: 0.62)
+        milestoneLabel.lineBreakMode = .byTruncatingTail
+        milestoneLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        milestoneLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        progressTrackView.wantsLayer = true
+        progressTrackView.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.08).cgColor
+        progressTrackView.layer?.cornerRadius = 1.5
+        progressTrackView.layer?.masksToBounds = true
+        progressTrackView.translatesAutoresizingMaskIntoConstraints = false
+
+        progressFillView.wantsLayer = true
+        progressFillView.layer?.cornerRadius = 1.5
+        progressTrackView.addSubview(progressFillView)
+
+        addSubview(rankLabel)
+        addSubview(dotView)
+        addSubview(nameLabel)
+        addSubview(badgeContainer)
+        addSubview(distanceLabel)
+        addSubview(milestoneLabel)
+        addSubview(progressTrackView)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: Self.rowHeight),
+
+            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            rankLabel.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            rankLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
+
+            dotView.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 5),
+            dotView.centerYAnchor.constraint(equalTo: rankLabel.centerYAnchor),
+            dotView.widthAnchor.constraint(equalToConstant: 7),
+            dotView.heightAnchor.constraint(equalToConstant: 7),
+
+            nameLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 7),
+            nameLabel.centerYAnchor.constraint(equalTo: rankLabel.centerYAnchor),
+
+            badgeContainer.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 6),
+            badgeContainer.centerYAnchor.constraint(equalTo: rankLabel.centerYAnchor),
+            badgeContainer.trailingAnchor.constraint(lessThanOrEqualTo: distanceLabel.leadingAnchor, constant: -8),
+
+            badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 1.5),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -1.5),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 5),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -5),
+
+            distanceLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            distanceLabel.centerYAnchor.constraint(equalTo: rankLabel.centerYAnchor),
+
+            milestoneLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            milestoneLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            milestoneLabel.topAnchor.constraint(equalTo: rankLabel.bottomAnchor, constant: 6),
+
+            progressTrackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            progressTrackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            progressTrackView.topAnchor.constraint(equalTo: milestoneLabel.bottomAnchor, constant: 5),
+            progressTrackView.heightAnchor.constraint(equalToConstant: 3),
+        ])
+
+        applyHoverVisuals()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged(tool, true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged(tool, false)
+    }
+
+    override func layout() {
+        super.layout()
+        let trackBounds = progressTrackView.bounds
+        let fillW: CGFloat = progressFraction > 0 ? max(3.0, trackBounds.width * progressFraction) : 0
+        progressFillView.frame = CGRect(x: 0, y: 0, width: min(trackBounds.width, fillW), height: trackBounds.height)
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
+        applyHoverVisuals()
+    }
+
+    func configure(
+        rank: Int,
+        ship: VoyageShipSnapshot,
+        state: AgentSessionState,
+        accentColor: NSColor,
+        isHovered: Bool
+    ) {
+        self.accentColor = accentColor
+        self.isHovered = isHovered
+
+        rankLabel.stringValue = "#\(rank)"
+        rankLabel.textColor = Self.rankColor(rank)
+
+        dotView.layer?.backgroundColor = accentColor.cgColor
+        nameLabel.stringValue = ship.displayName
+        distanceLabel.stringValue = VoyageDistanceFormatter.format(meters: ship.distanceMeters)
+
+        let badgeStyle = Self.badgeStyle(for: state)
+        badgeLabel.stringValue = badgeStyle.title
+        badgeLabel.textColor = badgeStyle.fg
+        badgeContainer.layer?.backgroundColor = badgeStyle.bg.cgColor
+
+        if let next = ship.nextMilestone {
+            milestoneLabel.stringValue = "\(ship.milestone.chineseTitle) → \(next.chineseTitle)"
+        } else {
+            milestoneLabel.stringValue = ship.milestone.chineseTitle
+        }
+
+        progressFillView.layer?.backgroundColor = accentColor.withAlphaComponent(0.92).cgColor
+        progressFraction = CGFloat(min(1.0, max(0.0, ship.progressToNext)))
+        needsLayout = true
+        applyHoverVisuals()
+    }
+
+    private func applyHoverVisuals() {
+        if isHovered {
+            layer?.backgroundColor = accentColor.withAlphaComponent(0.14).cgColor
+            layer?.borderColor = accentColor.withAlphaComponent(0.62).cgColor
+            layer?.borderWidth = 1.0
+        } else {
+            layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.035).cgColor
+            layer?.borderColor = NSColor(white: 1.0, alpha: 0.06).cgColor
+            layer?.borderWidth = 0.75
+        }
+    }
+
+    private static func rankColor(_ rank: Int) -> NSColor {
+        switch rank {
+        case 1:
+            return NSColor(srgbRed: 0.961, green: 0.824, blue: 0.478, alpha: 0.98)
+        case 2:
+            return NSColor(srgbRed: 0.812, green: 0.847, blue: 0.894, alpha: 0.90)
+        case 3:
+            return NSColor(srgbRed: 0.831, green: 0.608, blue: 0.431, alpha: 0.88)
+        default:
+            return NSColor(srgbRed: 0.706, green: 0.745, blue: 0.808, alpha: 0.62)
+        }
+    }
+
+    private static func badgeStyle(for state: AgentSessionState) -> (title: String, fg: NSColor, bg: NSColor) {
+        switch state {
+        case .working:
+            let c = NSColor(srgbRed: 0.431, green: 0.902, blue: 0.722, alpha: 0.96)
+            return ("航行中", c, c.withAlphaComponent(0.14))
+        case .waiting:
+            let c = NSColor(srgbRed: 0.886, green: 0.659, blue: 0.294, alpha: 0.96)
+            return ("等待中", c, c.withAlphaComponent(0.15))
+        case .error:
+            let c = NSColor(srgbRed: 0.902, green: 0.353, blue: 0.353, alpha: 0.96)
+            return ("异常", c, c.withAlphaComponent(0.16))
+        case .completed:
+            let c = NSColor(srgbRed: 0.545, green: 0.722, blue: 1.0, alpha: 0.92)
+            return ("已完成", c, c.withAlphaComponent(0.13))
+        case .idle:
+            let c = NSColor(white: 0.82, alpha: 0.58)
+            return ("待命", c, NSColor(white: 1.0, alpha: 0.06))
+        }
     }
 }

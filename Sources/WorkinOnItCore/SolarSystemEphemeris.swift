@@ -603,6 +603,33 @@ public struct AgentVesselPose: Sendable {
     public let position: SIMD3<Float>
     public let trail: [SIMD3<Float>]
     public let loopSamples: [SIMD3<Float>]
+    public let distanceMeters: UInt64
+    public let isHighlighted: Bool
+    public let isDimmed: Bool
+
+    public init(
+        tool: AgentToolKind,
+        label: String,
+        state: AgentSessionState,
+        rgb: SIMD3<Float>,
+        position: SIMD3<Float>,
+        trail: [SIMD3<Float>],
+        loopSamples: [SIMD3<Float>],
+        distanceMeters: UInt64 = 0,
+        isHighlighted: Bool = false,
+        isDimmed: Bool = false
+    ) {
+        self.tool = tool
+        self.label = label
+        self.state = state
+        self.rgb = rgb
+        self.position = position
+        self.trail = trail
+        self.loopSamples = loopSamples
+        self.distanceMeters = distanceMeters
+        self.isHighlighted = isHighlighted
+        self.isDimmed = isDimmed
+    }
 }
 
 public enum AgentVesselMath {
@@ -634,8 +661,8 @@ public enum AgentVesselMath {
         }
     }
 
-    public static func singleWordLabel(for session: AgentSessionSnapshot) -> String {
-        switch session.tool {
+    public static func singleWordLabel(for tool: AgentToolKind, displayName: String? = nil) -> String {
+        switch tool {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .antigravity: return "Antigravity"
@@ -651,13 +678,18 @@ public enum AgentVesselMath {
         case .zcode: return "ZCode"
         case .cline: return "Cline"
         case .custom:
-            let first = session.displayName
+            let raw = displayName ?? tool.defaultDisplayName
+            let first = raw
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(whereSeparator: { $0.isWhitespace })
                 .first
                 .map(String.init) ?? "Agent"
             return String(first.prefix(14))
         }
+    }
+
+    public static func singleWordLabel(for session: AgentSessionSnapshot) -> String {
+        singleWordLabel(for: session.tool, displayName: session.displayName)
     }
 
     public struct ClosedLoop: Sendable {
@@ -771,7 +803,7 @@ public enum AgentVesselMath {
         }
     }
 
-    private static func sortRank(_ tool: AgentToolKind) -> Int {
+    static func sortRank(_ tool: AgentToolKind) -> Int {
         switch tool {
         case .claude: 0
         case .codex: 1
@@ -797,6 +829,32 @@ public enum AgentVesselMath {
         beltRadius: Float,
         wallSec: Double
     ) -> [AgentVesselPose] {
+        let layout: SolarSystemLayout = abs(beltRadius - SolarSystemLayout.multiDisplay.beltRadius) < 0.01
+            ? .multiDisplay
+            : .singleDisplay
+        return activeVessels(
+            snapshot: snapshot,
+            planets: planets,
+            layout: layout,
+            wallSec: wallSec,
+            highlightedTool: nil
+        )
+    }
+
+    public static func activeVessels(
+        snapshot: AgentStatusSnapshot,
+        planets: [PlanetRenderState],
+        layout: SolarSystemLayout,
+        wallSec: Double,
+        highlightedTool: AgentToolKind? = nil
+    ) -> [AgentVesselPose] {
+        guard planets.count > PlanetBodyID.earth.rawValue else { return [] }
+        let earth = planets[PlanetBodyID.earth.rawValue]
+        let voyageByTool = Dictionary(
+            snapshot.voyage.ships.map { ($0.tool, $0) },
+            uniquingKeysWith: { lhs, _ in lhs }
+        )
+
         var byTool: [AgentToolKind: AgentSessionSnapshot] = [:]
         for session in snapshot.sessions where session.state != .idle {
             if let existing = byTool[session.tool] {
@@ -818,16 +876,10 @@ public enum AgentVesselMath {
             .prefix(AgentVesselSlot.slots.count)
 
         var result: [AgentVesselPose] = []
-        result.reserveCapacity(ordered.count)
+        result.reserveCapacity(ordered.count + 1)
 
         for (index, session) in ordered.enumerated() {
             let slot = AgentVesselSlot.slots[index % AgentVesselSlot.slots.count]
-            let homePlanet = planets[slot.homePlanet.rawValue]
-            let loop = ClosedLoop(
-                homePlanet: homePlanet,
-                beltRadius: beltRadius,
-                beltAngleOffsetRad: slot.beltAngleOffsetRad
-            )
             let rgb: SIMD3<Float> = switch session.state {
             case .error: SIMD3<Float>(0.78, 0.16, 0.16)
             case .waiting: SIMD3<Float>(0.88, 0.64, 0.27)
@@ -835,58 +887,231 @@ public enum AgentVesselMath {
             }
 
             let label = singleWordLabel(for: session)
-            var loopSamples: [SIMD3<Float>] = []
-            if session.state != .completed {
-                let segs = 64
-                loopSamples.reserveCapacity(segs + 1)
-                for k in 0...segs {
-                    loopSamples.append(loop.sample(Double(k) / Double(segs)))
-                }
-            }
+            let voyageShip = voyageByTool[session.tool]
+            let distanceMeters = voyageShip?.distanceMeters ?? 0
+            let isHighlighted = (highlightedTool == session.tool)
+            let isDimmed = (highlightedTool != nil && !isHighlighted)
 
-            let pos: SIMD3<Float>
-            var trail: [SIMD3<Float>] = []
-
-            if session.state == .completed {
-                let ang = wallSec * 0.14 + slot.cycleOffset * Double.pi * 2.0
-                pos = SIMD3<Float>(
-                    Float(loop.hx + cos(ang) * loop.homeDockR),
-                    0,
-                    Float(loop.hz + sin(ang) * loop.homeDockR)
+            if distanceMeters > 0 {
+                let flightPath = VoyageTrajectoryMath.sampleFlightPath(
+                    tool: session.tool,
+                    distanceMeters: distanceMeters,
+                    earth: earth,
+                    layout: layout,
+                    sampleCount: 64
                 )
-                for k in 0...10 {
-                    let a = ang - Double(k) * 0.06
-                    trail.append(SIMD3<Float>(
-                        Float(loop.hx + cos(a) * loop.homeDockR),
-                        0,
-                        Float(loop.hz + sin(a) * loop.homeDockR)
-                    ))
-                }
-            } else if session.state == .waiting || session.state == .error {
-                let holdS = 0.17 + 0.004 * sin(wallSec * 0.42)
-                pos = loop.sample(holdS)
-                for k in 0...12 {
-                    trail.append(loop.sample(holdS - Double(k) * 0.0040))
-                }
-            } else {
-                let s = (wallSec * 0.024 + slot.cycleOffset).truncatingRemainder(dividingBy: 1.0)
-                pos = loop.sample(s)
-                for k in 0...16 {
-                    trail.append(loop.sample(s - Double(k) * 0.0062))
-                }
-            }
+                let tip = flightPath.last ?? earth.position
+                let pos: SIMD3<Float>
+                let trail: [SIMD3<Float>]
 
+                if session.state == .completed {
+                    pos = tip
+                    trail = Array(flightPath.suffix(10).reversed())
+                } else if session.state == .waiting || session.state == .error {
+                    let hold = Float(0.004 * sin(wallSec * 0.42))
+                    pos = tip + SIMD3<Float>(hold, 0, -hold * 0.5)
+                    trail = [pos] + Array(flightPath.suffix(12).reversed())
+                } else {
+                    let phase = wallSec * 0.55 + slot.cycleOffset * Double.pi * 2.0
+                    let jitter = SIMD3<Float>(
+                        Float(cos(phase)) * 0.009,
+                        Float(sin(phase * 0.7)) * 0.004,
+                        Float(sin(phase)) * 0.009
+                    )
+                    pos = tip + jitter
+                    trail = [pos] + Array(flightPath.suffix(16).reversed())
+                }
+
+                result.append(AgentVesselPose(
+                    tool: session.tool,
+                    label: label,
+                    state: session.state,
+                    rgb: rgb,
+                    position: pos,
+                    trail: trail,
+                    loopSamples: flightPath,
+                    distanceMeters: distanceMeters,
+                    isHighlighted: isHighlighted,
+                    isDimmed: isDimmed
+                ))
+            } else {
+                let homePlanet = planets[slot.homePlanet.rawValue]
+                let loop = ClosedLoop(
+                    homePlanet: homePlanet,
+                    beltRadius: layout.beltRadius,
+                    beltAngleOffsetRad: slot.beltAngleOffsetRad
+                )
+
+                var loopSamples: [SIMD3<Float>] = []
+                if session.state != .completed || isHighlighted {
+                    let segs = 64
+                    loopSamples.reserveCapacity(segs + 1)
+                    for k in 0...segs {
+                        loopSamples.append(loop.sample(Double(k) / Double(segs)))
+                    }
+                }
+
+                let pos: SIMD3<Float>
+                var trail: [SIMD3<Float>] = []
+
+                if session.state == .completed {
+                    let ang = wallSec * 0.14 + slot.cycleOffset * Double.pi * 2.0
+                    pos = SIMD3<Float>(
+                        Float(loop.hx + cos(ang) * loop.homeDockR),
+                        0,
+                        Float(loop.hz + sin(ang) * loop.homeDockR)
+                    )
+                    for k in 0...10 {
+                        let a = ang - Double(k) * 0.06
+                        trail.append(SIMD3<Float>(
+                            Float(loop.hx + cos(a) * loop.homeDockR),
+                            0,
+                            Float(loop.hz + sin(a) * loop.homeDockR)
+                        ))
+                    }
+                } else if session.state == .waiting || session.state == .error {
+                    let holdS = 0.17 + 0.004 * sin(wallSec * 0.42)
+                    pos = loop.sample(holdS)
+                    for k in 0...12 {
+                        trail.append(loop.sample(holdS - Double(k) * 0.0040))
+                    }
+                } else {
+                    let s = (wallSec * 0.024 + slot.cycleOffset).truncatingRemainder(dividingBy: 1.0)
+                    pos = loop.sample(s)
+                    for k in 0...16 {
+                        trail.append(loop.sample(s - Double(k) * 0.0062))
+                    }
+                }
+
+                result.append(AgentVesselPose(
+                    tool: session.tool,
+                    label: label,
+                    state: session.state,
+                    rgb: rgb,
+                    position: pos,
+                    trail: trail,
+                    loopSamples: loopSamples,
+                    distanceMeters: 0,
+                    isHighlighted: isHighlighted,
+                    isDimmed: isDimmed
+                ))
+            }
+        }
+
+        if let targetTool = highlightedTool,
+           !result.contains(where: { $0.tool == targetTool }),
+           let ship = voyageByTool[targetTool],
+           ship.distanceMeters > 0 {
+            let flightPath = VoyageTrajectoryMath.sampleFlightPath(
+                tool: ship.tool,
+                distanceMeters: ship.distanceMeters,
+                earth: earth,
+                layout: layout,
+                sampleCount: 64
+            )
+            let tip = flightPath.last ?? earth.position
+            let trail = Array(flightPath.suffix(16).reversed())
             result.append(AgentVesselPose(
-                tool: session.tool,
-                label: label,
-                state: session.state,
-                rgb: rgb,
-                position: pos,
+                tool: ship.tool,
+                label: singleWordLabel(for: ship.tool, displayName: ship.displayName),
+                state: .idle,
+                rgb: linearColor(for: ship.tool),
+                position: tip,
                 trail: trail,
-                loopSamples: loopSamples
+                loopSamples: flightPath,
+                distanceMeters: ship.distanceMeters,
+                isHighlighted: true,
+                isDimmed: false
             ))
         }
 
         return result
+    }
+}
+
+public enum VoyageTrajectoryMath {
+    public static func targetHeliocentricRadius(distanceMeters: UInt64, layout: SolarSystemLayout) -> Float {
+        let rEarth = Double(layout.orbitRadii[PlanetBodyID.earth.rawValue])
+        let rMars = max(rEarth + 0.06, Double(layout.orbitRadii[PlanetBodyID.mars.rawValue]))
+        let rBelt = Double(layout.beltRadius)
+        let rJup = Double(layout.orbitRadii[PlanetBodyID.jupiter.rawValue])
+        let rSat = Double(layout.orbitRadii[PlanetBodyID.saturn.rawValue])
+        let rUra = Double(layout.orbitRadii[PlanetBodyID.uranus.rawValue])
+        let rNep = Double(layout.orbitRadii[PlanetBodyID.neptune.rawValue])
+        let rKuiperOuter = Double(layout.kuiperRadius) * 1.16
+
+        let dockR = max(Double(PlanetOrbitalSpec.spec(for: .earth).visualRadius) * 1.95, 0.044)
+        let rStart = min(rEarth + dockR, rEarth + (rMars - rEarth) * 0.48)
+        guard distanceMeters > 0 else { return Float(rStart) }
+
+        let anchors: [(meters: Double, radius: Double)] = [
+            (1.0, rStart),
+            (408_000.0, rStart + (rMars - rStart) * 0.12),
+            (35_786_000.0, rStart + (rMars - rStart) * 0.30),
+            (384_400_000.0, rStart + (rMars - rStart) * 0.56),
+            (54_600_000_000.0, rMars),
+            (300_000_000_000.0, rBelt),
+            (628_730_000_000.0, rJup),
+            (1_275_000_000_000.0, rSat),
+            (2_723_950_000_000.0, rUra),
+            (4_351_400_000_000.0, rNep),
+            (25_000_000_000_000.0, rKuiperOuter),
+        ]
+
+        let d = Double(distanceMeters)
+        if d <= anchors[0].meters {
+            return Float(anchors[0].radius)
+        }
+        if let last = anchors.last, d >= last.meters {
+            let extra = min(0.22, log10(d / last.meters) * 0.09)
+            return Float(last.radius + extra)
+        }
+
+        for idx in 0..<(anchors.count - 1) {
+            let a0 = anchors[idx]
+            let a1 = anchors[idx + 1]
+            if d <= a1.meters {
+                let l0 = log10(a0.meters)
+                let l1 = log10(a1.meters)
+                let frac = min(1.0, max(0.0, (log10(d) - l0) / max(1e-6, l1 - l0)))
+                return Float(a0.radius + (a1.radius - a0.radius) * frac)
+            }
+        }
+        return Float(rKuiperOuter)
+    }
+
+    public static func sampleFlightPath(
+        tool: AgentToolKind,
+        distanceMeters: UInt64,
+        earth: PlanetRenderState,
+        layout: SolarSystemLayout,
+        sampleCount: Int = 64
+    ) -> [SIMD3<Float>] {
+        let rank = AgentVesselMath.sortRank(tool)
+        let lane = Double(rank)
+        let departureOffsetRad = ((lane * 0.61803398875).truncatingRemainder(dividingBy: 1.0) - 0.5) * 0.42
+        let inclinationSign: Double = (rank % 2 == 0) ? 1.0 : -1.0
+        let inclinationAmp = Float((0.022 + Double(rank % 4) * 0.011) * inclinationSign)
+
+        let r0 = Double(earth.orbitRadius) + Double(earth.visualRadius) * 1.15
+        let theta0 = earth.longitudeRad + departureOffsetRad * 0.18
+        let rEnd = Double(targetHeliocentricRadius(distanceMeters: distanceMeters, layout: layout))
+        let reachFrac = min(1.0, max(0.0, (rEnd - r0) / max(Double(layout.kuiperRadius) - r0, 0.2)))
+        let totalSweep = 0.42 + 1.38 * pow(reachFrac, 0.85) + departureOffsetRad
+
+        let steps = max(2, sampleCount)
+        var samples: [SIMD3<Float>] = []
+        samples.reserveCapacity(steps + 1)
+
+        for i in 0...steps {
+            let u = Double(i) / Double(steps)
+            let rEase = u * u * (3.0 - 2.0 * u)
+            let rBlend = 0.35 * u + 0.65 * rEase
+            let r = Float(r0 + (rEnd - r0) * rBlend)
+            let theta = theta0 + totalSweep * pow(u, 0.92)
+            let y = Float(sin(u * Double.pi)) * inclinationAmp * Float(0.55 + 0.45 * reachFrac)
+            samples.append(SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: theta, yOffset: y))
+        }
+        return samples
     }
 }

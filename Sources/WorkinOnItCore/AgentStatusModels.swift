@@ -10,6 +10,7 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
     public let summary: StatusSummary
     public let sources: CollectorSourcesStatus
     public let sessions: [AgentSessionSnapshot]
+    public let voyage: VoyageSnapshot
 
     public init(
         schemaVersion: Int = Self.currentSchemaVersion,
@@ -18,7 +19,8 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
         privacyLevel: PrivacyLevel,
         summary: StatusSummary,
         sources: CollectorSourcesStatus,
-        sessions: [AgentSessionSnapshot]
+        sessions: [AgentSessionSnapshot],
+        voyage: VoyageSnapshot = .empty
     ) {
         self.schemaVersion = schemaVersion
         self.revision = revision
@@ -27,13 +29,38 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
         self.summary = summary
         self.sources = sources
         self.sessions = sessions
+        self.voyage = voyage
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case revision
+        case updatedAt
+        case privacyLevel
+        case summary
+        case sources
+        case sessions
+        case voyage
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
+        self.revision = try container.decode(UInt64.self, forKey: .revision)
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        self.privacyLevel = try container.decode(PrivacyLevel.self, forKey: .privacyLevel)
+        self.summary = try container.decode(StatusSummary.self, forKey: .summary)
+        self.sources = try container.decode(CollectorSourcesStatus.self, forKey: .sources)
+        self.sessions = try container.decode([AgentSessionSnapshot].self, forKey: .sessions)
+        self.voyage = try container.decodeIfPresent(VoyageSnapshot.self, forKey: .voyage) ?? .empty
     }
 
     public static func empty(
         revision: UInt64 = 0,
         at date: Date = .now,
         privacyLevel: PrivacyLevel = .strict,
-        sources: CollectorSourcesStatus = CollectorSourcesStatus(hasConfiguredSource: false, items: [])
+        sources: CollectorSourcesStatus = CollectorSourcesStatus(hasConfiguredSource: false, items: []),
+        voyage: VoyageSnapshot = .empty
     ) -> AgentStatusSnapshot {
         let overall: OverallStatus = sources.hasConfiguredSource ? .idle : .noSource
         return AgentStatusSnapshot(
@@ -49,7 +76,8 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
                 activeTools: []
             ),
             sources: sources,
-            sessions: []
+            sessions: [],
+            voyage: voyage
         )
     }
 }

@@ -45,6 +45,7 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: 560, height: 380)
         window.title = "workin’ on it — Preview (Helios Metal)"
         window.isReleasedWhenClosed = false
+        window.acceptsMouseMovedEvents = true
 
         super.init(window: window)
         window.delegate = self
@@ -250,7 +251,8 @@ final class PreviewWindow: NSWindowController, NSWindowDelegate {
                 privacyLevel: liveSnapshot.privacyLevel,
                 summary: liveSnapshot.summary,
                 sources: liveSnapshot.sources,
-                sessions: liveSnapshot.sessions
+                sessions: liveSnapshot.sessions,
+                voyage: liveSnapshot.voyage
             )
         case .simulated(let scenario):
             return scenario.makeSnapshot(revision: syntheticRevision)
