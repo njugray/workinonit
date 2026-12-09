@@ -30,6 +30,8 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
         screen: DisplayGeometry,
         displays: DisplayTopology,
         preferences: ThemePreferences,
+        exitShortcutTitle: String? = nil,
+        onRequestUnlock: (() -> Void)? = nil,
         onExpandedChanged: ((Bool) -> Void)? = nil
     ) {
         self.engine = engine
@@ -66,6 +68,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
             let overlay = HeliosCameraOverlayView(
                 frame: CGRect(origin: .zero, size: frame.size),
                 preferences: preferences,
+                exitShortcutTitle: exitShortcutTitle,
                 onUpdateCamera: { [weak engine] mutate, persist in
                     engine?.updateCamera(mutate, persist: persist)
                 },
@@ -80,6 +83,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
                 onHoverAgent: { [weak engine] tool in
                     engine?.setHighlightedAgent(tool)
                 },
+                onRequestUnlock: onRequestUnlock,
                 onExpandedChanged: onExpandedChanged
             )
             overlay.autoresizingMask = [.width, .height]

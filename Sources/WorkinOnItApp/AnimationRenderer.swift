@@ -55,7 +55,9 @@ final class AnimationRenderer {
         frame: NSRect,
         screen: DisplayGeometry,
         displays: DisplayTopology,
-        preferences: ThemePreferences = .default
+        preferences: ThemePreferences = .default,
+        exitShortcutTitle: String? = nil,
+        onRequestUnlock: (() -> Void)? = nil
     ) -> any AnimationSurface {
         guard let engine else {
             return FallbackBlackSurface(frame: frame)
@@ -68,6 +70,8 @@ final class AnimationRenderer {
             screen: screen,
             displays: displays,
             preferences: preferences,
+            exitShortcutTitle: exitShortcutTitle,
+            onRequestUnlock: onRequestUnlock,
             onExpandedChanged: { [weak self] expanded in
                 self?.onControlPanelExpandedChanged?(expanded)
             }

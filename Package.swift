@@ -42,6 +42,7 @@ let package = Package(
                 .linkedFramework("CoreServices"),
                 .linkedFramework("CoreText"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Metal"),
                 .linkedFramework("MetalKit"),
                 .linkedFramework("QuartzCore"),

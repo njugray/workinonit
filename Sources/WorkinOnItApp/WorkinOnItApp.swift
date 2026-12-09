@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import IOKit.pwr_mgt
+import LocalAuthentication
 import WorkinOnItCore
 
 @main
@@ -32,6 +33,13 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var covers: [(window: CoverWindow, surface: any AnimationSurface)] = []
     private var activeTopology: DisplayTopology?
     private var isShowing = false
+    private var activeUnlockAuthID: UUID?
+    private var unlockAuthContext: LAContext?
+    private var unlockResignGraceUntil: TimeInterval = 0
+
+    private var isAuthenticatingUnlock: Bool {
+        activeUnlockAuthID != nil
+    }
 
     private static var versionDisplayString: String {
         let info = Bundle.main.infoDictionary
@@ -358,9 +366,86 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         cursorHideTask?.cancel()
         cursorHideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(3000))
-            guard !Task.isCancelled, let self, self.isShowing, !self.renderer.hasExpandedControlPanel else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.isShowing,
+                  !self.isAuthenticatingUnlock,
+                  !self.renderer.hasExpandedControlPanel
+            else { return }
             self.hideCursorIfNeeded()
         }
+    }
+
+    private func requestBiometricUnlock() {
+        guard isShowing, !isAuthenticatingUnlock else { return }
+
+        let context = LAContext()
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        context.localizedCancelTitle = "取消"
+        context.localizedFallbackTitle = "使用密码"
+
+        var evalError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &evalError) else {
+            // If neither biometry nor a system password is enabled, never leave the user trapped.
+            dismiss(restoreFocus: true)
+            return
+        }
+
+        let authID = UUID()
+        activeUnlockAuthID = authID
+        unlockAuthContext = context
+
+        cursorHideTask?.cancel()
+        cursorHideTask = nil
+        showCursorIfNeeded()
+
+        // Lower cover windows below the system authentication sheet so Touch ID / password UI is always visible.
+        for item in covers {
+            item.window.level = .normal
+        }
+
+        let reason = "解锁并退出 workin’ on it 屏保（快捷键：\(preferences.exit.title)）"
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, _ in
+            Task { @MainActor [weak self] in
+                self?.finishBiometricUnlock(authID: authID, succeeded: success)
+            }
+        }
+    }
+
+    private func finishBiometricUnlock(authID: UUID, succeeded: Bool) {
+        guard activeUnlockAuthID == authID else { return }
+        activeUnlockAuthID = nil
+        unlockAuthContext = nil
+        guard isShowing else { return }
+
+        if succeeded {
+            dismiss(restoreFocus: true)
+            return
+        }
+
+        // Brief grace period absorbs trailing resignActive events while focus hands back from the system auth sheet.
+        unlockResignGraceUntil = ProcessInfo.processInfo.systemUptime + 0.6
+        for item in covers {
+            item.window.level = .screenSaver
+            item.window.orderFrontRegardless()
+        }
+        NSApp.activate()
+        if let topology = activeTopology {
+            let heroIdx = max(0, min(topology.heroIndex, covers.count - 1))
+            if covers.indices.contains(heroIdx) {
+                covers[heroIdx].window.makeKeyAndOrderFront(nil)
+            }
+        } else {
+            covers.first?.window.makeKeyAndOrderFront(nil)
+        }
+        handlePointerActivity()
+    }
+
+    private func cancelBiometricUnlock() {
+        activeUnlockAuthID = nil
+        unlockAuthContext?.invalidate()
+        unlockAuthContext = nil
+        unlockResignGraceUntil = 0
     }
 
     private static func displayID(for screen: NSScreen, index: Int) -> String {
@@ -408,6 +493,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         )
         activeTopology = topology
         let themePrefs = preferences.themePreferences
+        let exitTitle = preferences.exit.title
 
         covers = zip(screens, topology.items).map { screen, geometry in
             let cover = CoverWindow(
@@ -420,14 +506,18 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             cover.acceptsMouseMovedEvents = true
             cover.animationBehavior = .none
             cover.setFrame(screen.frame, display: false)
-            cover.level = .screenSaver
+            cover.level = isAuthenticatingUnlock ? .normal : .screenSaver
             cover.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications]
             cover.backgroundColor = .black
             let surface = renderer.makeSurface(
                 frame: CGRect(origin: .zero, size: screen.frame.size),
                 screen: geometry,
                 displays: topology,
-                preferences: themePrefs
+                preferences: themePrefs,
+                exitShortcutTitle: exitTitle,
+                onRequestUnlock: { [weak self] in
+                    self?.requestBiometricUnlock()
+                }
             )
             cover.contentView = surface.view
             cover.orderFrontRegardless()
@@ -461,6 +551,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private func dismiss(restoreFocus: Bool) {
         guard isShowing else { return }
         isShowing = false
+        cancelBiometricUnlock()
         cursorHideTask?.cancel()
         cursorHideTask = nil
         activeTopology = nil
@@ -510,6 +601,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        if isAuthenticatingUnlock || ProcessInfo.processInfo.systemUptime < unlockResignGraceUntil {
+            return
+        }
         dismiss(restoreFocus: false)
     }
 

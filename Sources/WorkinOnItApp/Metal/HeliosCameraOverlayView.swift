@@ -19,6 +19,8 @@ final class HeliosCameraOverlayView: NSView {
     private let onResetCamera: () -> Void
     private let currentEffectiveCamera: () -> (zoom: Float, yawDeg: Float, pitchDeg: Float, autoRotate: Bool)
     private let onHoverAgent: (AgentToolKind?) -> Void
+    private let onRequestUnlock: (() -> Void)?
+    private let exitShortcutTitle: String?
     private let onExpandedChanged: ((Bool) -> Void)?
 
     // Floating Agent labels layer (bottom-left AppKit coordinates)
@@ -27,6 +29,7 @@ final class HeliosCameraOverlayView: NSView {
 
     // Unified bottom-right pill bar (default hidden, fades in on mouse activity, hides after 3s stillness)
     private let controlGroupEffectView = NSVisualEffectView()
+    private let unlockPillBtn = NSButton(title: "解锁", target: nil, action: nil)
     private let activityPillBtn = NSButton(title: "活动", target: nil, action: nil)
     private let cameraPillBtn = NSButton(title: "视角", target: nil, action: nil)
 
@@ -68,16 +71,20 @@ final class HeliosCameraOverlayView: NSView {
     init(
         frame: NSRect,
         preferences: ThemePreferences,
+        exitShortcutTitle: String? = nil,
         onUpdateCamera: @escaping (((inout HeliosCameraState) -> Void), Bool) -> Void,
         onResetCamera: @escaping () -> Void,
         currentEffectiveCamera: @escaping () -> (zoom: Float, yawDeg: Float, pitchDeg: Float, autoRotate: Bool),
         onHoverAgent: @escaping (AgentToolKind?) -> Void,
+        onRequestUnlock: (() -> Void)? = nil,
         onExpandedChanged: ((Bool) -> Void)? = nil
     ) {
         self.onUpdateCamera = onUpdateCamera
         self.onResetCamera = onResetCamera
         self.currentEffectiveCamera = currentEffectiveCamera
         self.onHoverAgent = onHoverAgent
+        self.onRequestUnlock = onRequestUnlock
+        self.exitShortcutTitle = exitShortcutTitle
         self.onExpandedChanged = onExpandedChanged
         _ = preferences
         super.init(frame: frame)
@@ -319,7 +326,7 @@ final class HeliosCameraOverlayView: NSView {
         configureGlass(controlGroupEffectView, radius: 16, borderAlpha: 0.20)
         controlGroupEffectView.alphaValue = 0.0
 
-        func configurePillButton(_ button: NSButton, title: String, symbolName: String, action: Selector) {
+        func configurePillButton(_ button: NSButton, title: String, symbolName: String, fallbackSymbol: String? = nil, action: Selector) {
             button.title = title
             button.target = self
             button.action = action
@@ -327,8 +334,9 @@ final class HeliosCameraOverlayView: NSView {
             button.alignment = .center
             button.imagePosition = .imageLeading
             button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-            if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
-                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium)) {
+            let symbolImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)
+                ?? fallbackSymbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: title) }
+            if let symbol = symbolImage?.withSymbolConfiguration(.init(pointSize: 11, weight: .medium)) {
                 button.image = symbol
             }
             button.wantsLayer = true
@@ -336,36 +344,76 @@ final class HeliosCameraOverlayView: NSView {
             button.translatesAutoresizingMaskIntoConstraints = false
         }
 
+        func makePillDivider() -> NSView {
+            let line = NSView()
+            line.wantsLayer = true
+            line.layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.88, blue: 0.70, alpha: 0.18).cgColor
+            line.translatesAutoresizingMaskIntoConstraints = false
+            return line
+        }
+
         configurePillButton(activityPillBtn, title: "活动", symbolName: "paperplane", action: #selector(toggleActivityPanel))
         configurePillButton(cameraPillBtn, title: "视角", symbolName: "viewfinder", action: #selector(toggleCameraPanel))
 
-        let divider = NSView()
-        divider.wantsLayer = true
-        divider.layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.88, blue: 0.70, alpha: 0.18).cgColor
-        divider.translatesAutoresizingMaskIntoConstraints = false
-
+        let mainDivider = makePillDivider()
         controlGroupEffectView.addSubview(activityPillBtn)
-        controlGroupEffectView.addSubview(divider)
+        controlGroupEffectView.addSubview(mainDivider)
         controlGroupEffectView.addSubview(cameraPillBtn)
         addSubview(controlGroupEffectView)
 
-        NSLayoutConstraint.activate([
-            activityPillBtn.leadingAnchor.constraint(equalTo: controlGroupEffectView.leadingAnchor, constant: 4),
+        var constraints: [NSLayoutConstraint] = [
             activityPillBtn.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
             activityPillBtn.widthAnchor.constraint(equalToConstant: 66),
             activityPillBtn.heightAnchor.constraint(equalToConstant: 24),
 
-            divider.leadingAnchor.constraint(equalTo: activityPillBtn.trailingAnchor, constant: 4),
-            divider.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
-            divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.heightAnchor.constraint(equalToConstant: 14),
+            mainDivider.leadingAnchor.constraint(equalTo: activityPillBtn.trailingAnchor, constant: 4),
+            mainDivider.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
+            mainDivider.widthAnchor.constraint(equalToConstant: 1),
+            mainDivider.heightAnchor.constraint(equalToConstant: 14),
 
-            cameraPillBtn.leadingAnchor.constraint(equalTo: divider.trailingAnchor, constant: 4),
+            cameraPillBtn.leadingAnchor.constraint(equalTo: mainDivider.trailingAnchor, constant: 4),
             cameraPillBtn.trailingAnchor.constraint(equalTo: controlGroupEffectView.trailingAnchor, constant: -4),
             cameraPillBtn.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
             cameraPillBtn.widthAnchor.constraint(equalToConstant: 66),
             cameraPillBtn.heightAnchor.constraint(equalToConstant: 24),
-        ])
+        ]
+
+        if onRequestUnlock != nil {
+            configurePillButton(
+                unlockPillBtn,
+                title: "解锁",
+                symbolName: "touchid",
+                fallbackSymbol: "lock.open",
+                action: #selector(requestUnlockPressed)
+            )
+            if let exitShortcutTitle, !exitShortcutTitle.isEmpty {
+                unlockPillBtn.toolTip = "使用触控 ID 或密码解锁退出（快捷键：\(exitShortcutTitle)）"
+            } else {
+                unlockPillBtn.toolTip = "使用触控 ID 或密码解锁退出"
+            }
+            let unlockDivider = makePillDivider()
+            controlGroupEffectView.addSubview(unlockPillBtn)
+            controlGroupEffectView.addSubview(unlockDivider)
+            constraints.append(contentsOf: [
+                unlockPillBtn.leadingAnchor.constraint(equalTo: controlGroupEffectView.leadingAnchor, constant: 4),
+                unlockPillBtn.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
+                unlockPillBtn.widthAnchor.constraint(equalToConstant: 66),
+                unlockPillBtn.heightAnchor.constraint(equalToConstant: 24),
+
+                unlockDivider.leadingAnchor.constraint(equalTo: unlockPillBtn.trailingAnchor, constant: 4),
+                unlockDivider.centerYAnchor.constraint(equalTo: controlGroupEffectView.centerYAnchor),
+                unlockDivider.widthAnchor.constraint(equalToConstant: 1),
+                unlockDivider.heightAnchor.constraint(equalToConstant: 14),
+
+                activityPillBtn.leadingAnchor.constraint(equalTo: unlockDivider.trailingAnchor, constant: 4),
+            ])
+        } else {
+            constraints.append(
+                activityPillBtn.leadingAnchor.constraint(equalTo: controlGroupEffectView.leadingAnchor, constant: 4)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
     }
 
     private func setupCameraPanel() {
@@ -749,6 +797,7 @@ final class HeliosCameraOverlayView: NSView {
                 button.contentTintColor = NSColor(srgbRed: 0.957, green: 0.949, blue: 0.933, alpha: 0.84)
             }
         }
+        apply(button: unlockPillBtn, isSelected: false)
         apply(button: activityPillBtn, isSelected: activePanel == .activity)
         apply(button: cameraPillBtn, isSelected: activePanel == .camera)
     }
@@ -878,6 +927,13 @@ final class HeliosCameraOverlayView: NSView {
     }
 
     // MARK: - Actions
+
+    @objc private func requestUnlockPressed() {
+        if activePanel != .none {
+            setActivePanel(.none)
+        }
+        onRequestUnlock?()
+    }
 
     @objc private func toggleActivityPanel() {
         setActivePanel(activePanel == .activity ? .none : .activity)
