@@ -445,7 +445,10 @@ actor PassiveAgentMonitor {
     }
 
     private static let coldStartLookback: TimeInterval = 30 * 60
-    private static let watchdogInterval: Duration = .seconds(5)
+    private static let watchdogInterval: Duration = .seconds(2)
+    private static let processExitGraceInterval: TimeInterval = 20
+    private static let activationCatchUpWindow: TimeInterval = 15
+    private static let configuredSourcesRefreshInterval: TimeInterval = 60
 
     private let roots: MonitoredRoots
     private let onSnapshot: @Sendable (AgentStatusSnapshot) -> Void
@@ -456,6 +459,8 @@ actor PassiveAgentMonitor {
     private var watcher: FSEventsWatcher?
     private var periodicTask: Task<Void, Never>?
     private var isRunning = false
+    private var activationGate = ProcessActivationGate(graceInterval: processExitGraceInterval)
+    private var lastConfiguredSourcesRefreshAt: Date = .distantPast
 
     private var fileToKey: [URL: CanonicalSessionKey] = [:]
     private var codexKnownSessionID: [URL: String] = [:]
@@ -517,12 +522,20 @@ actor PassiveAgentMonitor {
         }
         watcher = newWatcher
 
-        refreshSourcesAndWatcher()
-        coldStartScan()
-        pollSQLiteSources(now: .now, force: true, baselineOnly: true)
-        pollSnapshotAndAuxiliarySources(now: .now, baselineOnly: true)
-        reconcileAndSweep(now: .now)
-        emitIfChanged(now: .now, force: true)
+        let now = Date.now
+        refreshConfiguredSources(now: now)
+
+        let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
+        let gate = activationGate.update(liveTools: liveTools, now: now)
+        updateFSEventsWatcher(for: gate.activeMonitoredTools)
+
+        if !gate.activeMonitoredTools.isEmpty {
+            scanJSONL(for: gate.activeMonitoredTools, now: now, recentCreditCutoff: nil)
+            pollSQLiteSources(for: gate.activeMonitoredTools, now: now, force: true, baselineOnly: true)
+            pollSnapshotAndAuxiliarySources(for: gate.activeMonitoredTools, now: now, baselineOnly: true)
+        }
+        reconcileAndSweep(now: now, activeTools: gate.activeMonitoredTools)
+        emitIfChanged(now: now, force: true)
 
         periodicTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -540,6 +553,7 @@ actor PassiveAgentMonitor {
         periodicTask = nil
         watcher?.stop()
         watcher = nil
+        activationGate.reset()
         flushVoyageLedgerIfNeeded()
         loopbackSession.invalidateAndCancel()
     }
@@ -547,11 +561,58 @@ actor PassiveAgentMonitor {
     private func periodicTick() async {
         guard isRunning else { return }
         let now = Date.now
-        refreshSourcesAndWatcher()
-        refreshQwenPIDRegistry()
-        pollSQLiteSources(now: now, force: false, baselineOnly: false)
-        pollSnapshotAndAuxiliarySources(now: now, baselineOnly: false)
-        await pollOpenCodeService(now: now)
+
+        let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
+        let gate = activationGate.update(liveTools: liveTools, now: now)
+
+        if !gate.newlyActivatedTools.isEmpty
+            || now.timeIntervalSince(lastConfiguredSourcesRefreshAt) >= Self.configuredSourcesRefreshInterval {
+            refreshConfiguredSources(now: now)
+        }
+
+        // Final drain for tools whose 20s exit grace window just ended before releasing their watchers.
+        if !gate.newlyExpiredTools.isEmpty {
+            drainExpiredTools(gate.newlyExpiredTools, now: now)
+        }
+
+        // Sync FSEvents strictly to active + grace-window tools (empty set stops FSEventStream completely).
+        updateFSEventsWatcher(for: gate.activeMonitoredTools)
+
+        // Immediate catch-up scan for newly started agents so writes prior to FSEvents attachment are never missed.
+        if !gate.newlyActivatedTools.isEmpty {
+            let catchUpCutoff = now.addingTimeInterval(-Self.activationCatchUpWindow)
+            scanJSONL(for: gate.newlyActivatedTools, now: now, recentCreditCutoff: catchUpCutoff)
+            pollSQLiteSources(
+                for: gate.newlyActivatedTools,
+                now: now,
+                force: true,
+                baselineOnly: false,
+                recentCreditCutoff: catchUpCutoff
+            )
+            pollSnapshotAndAuxiliarySources(
+                for: gate.newlyActivatedTools,
+                now: now,
+                baselineOnly: false,
+                recentCreditCutoff: catchUpCutoff
+            )
+        }
+
+        let steadyTools = gate.activeMonitoredTools.subtracting(gate.newlyActivatedTools)
+        if !steadyTools.isEmpty {
+            if steadyTools.contains(.qwen) {
+                refreshQwenPIDRegistry()
+            }
+            pollSQLiteSources(for: steadyTools, now: now, force: false, baselineOnly: false)
+            pollSnapshotAndAuxiliarySources(for: steadyTools, now: now, baselineOnly: false)
+        }
+
+        if gate.activeMonitoredTools.contains(.opencode) {
+            await pollOpenCodeService(now: now)
+        } else if !openCodeServiceActiveKeys.isEmpty || !openCodeServiceWaitingSig.isEmpty {
+            openCodeServiceActiveKeys.removeAll()
+            openCodeServiceWaitingSig.removeAll()
+        }
+
         guard isRunning else { return }
         let beforeWatermarks = voyageLedger.watermarks.count
         voyageLedger.pruneWatermarks(olderThan: now.addingTimeInterval(-7 * 24 * 60 * 60))
@@ -559,116 +620,82 @@ actor PassiveAgentMonitor {
             voyageDirty = true
             scheduleVoyageSave()
         }
-        reconcileAndSweep(now: .now)
+        reconcileAndSweep(now: .now, activeTools: gate.activeMonitoredTools)
         emitIfChanged(now: .now, force: false)
     }
 
-    // MARK: - Source Discovery
+    // MARK: - Process-Gated Source Discovery & FSEvents Management
 
-    private func refreshSourcesAndWatcher() {
+    private func refreshConfiguredSources(now: Date) {
+        lastConfiguredSourcesRefreshAt = now
         let fm = FileManager.default
-        var existingDirectories: [String] = []
         var configuredTools: Set<AgentToolKind> = []
 
-        func watchDirIfExists(_ url: URL, marksTool tool: AgentToolKind? = nil) {
+        func markIfDir(_ url: URL, tool: AgentToolKind) {
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                existingDirectories.append(url.path)
-                if let tool { configuredTools.insert(tool) }
+                configuredTools.insert(tool)
             }
         }
-
-        func watchDBDir(_ dbURL: URL, marksTool tool: AgentToolKind) {
-            let dir = dbURL.deletingLastPathComponent()
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
-                existingDirectories.append(dir.path)
-            }
-            if fm.fileExists(atPath: dbURL.path) {
+        func markIfFile(_ url: URL, tool: AgentToolKind) {
+            if fm.fileExists(atPath: url.path) {
                 configuredTools.insert(tool)
             }
         }
 
-        watchDirIfExists(roots.claudeProjects, marksTool: .claude)
-        watchDirIfExists(roots.claudeTeams, marksTool: nil)
-        watchDirIfExists(roots.codexSessions, marksTool: .codex)
-
-        var mergedAgyWorkspaces: [String: String] = [:]
+        markIfDir(roots.claudeProjects, tool: .claude)
+        markIfDir(roots.codexSessions, tool: .codex)
         for agy in roots.antigravityRoots {
-            watchDirIfExists(agy.brain, marksTool: .antigravity)
-            watchDirIfExists(agy.conversations, marksTool: .antigravity)
-            let loaded = AntigravityTranscriptParser.loadConversationWorkspaces(from: agy.workspaceCache)
-            for (convID, path) in loaded {
-                mergedAgyWorkspaces[convID] = path
-            }
+            markIfDir(agy.brain, tool: .antigravity)
+            markIfDir(agy.conversations, tool: .antigravity)
         }
-        antigravityWorkspaces = mergedAgyWorkspaces
-
-        watchDirIfExists(roots.copilotSessions, marksTool: .copilot)
-        for geminiTmp in roots.geminiTmpRoots {
-            watchDirIfExists(geminiTmp, marksTool: .gemini)
-        }
-        watchDirIfExists(roots.qwenProjects, marksTool: .qwen)
-        watchDirIfExists(roots.qwenActiveSessions, marksTool: nil)
-        watchDirIfExists(roots.kimiCodeSessions, marksTool: .kimi)
-        watchDirIfExists(roots.kimiLegacySessions, marksTool: .kimi)
-        watchDirIfExists(roots.cursorProjects, marksTool: .cursor)
-
-        watchDBDir(roots.opencodeDB, marksTool: .opencode)
-        let serviceDir = roots.opencodeServiceJSON.deletingLastPathComponent()
-        watchDirIfExists(serviceDir, marksTool: nil)
-        if fm.fileExists(atPath: roots.opencodeServiceJSON.path) {
-            configuredTools.insert(.opencode)
-        }
-
-        watchDBDir(roots.kiloDB, marksTool: .kilocode)
-        watchDBDir(roots.mimoDB, marksTool: .mimocode)
-        watchDBDir(roots.zcodeDB, marksTool: .zcode)
-        watchDBDir(roots.clineDB, marksTool: .cline)
-        for minimaxDB in roots.minimaxDBs {
-            watchDBDir(minimaxDB, marksTool: .minimax)
-        }
-
-        // Wave 2 + Wave 3 directories & databases
-        watchDirIfExists(roots.piSessions, marksTool: .pi)
-        for dir in roots.ompSessions { watchDirIfExists(dir, marksTool: .omp) }
-        watchDirIfExists(roots.ompOwners, marksTool: nil)
-        watchDBDir(roots.gooseDB, marksTool: .goose)
-        for dir in roots.kiroSessions { watchDirIfExists(dir, marksTool: .kiro) }
-        watchDirIfExists(roots.droidSessions, marksTool: .droid)
-        watchDirIfExists(roots.museSessions, marksTool: .muse)
-        watchDirIfExists(roots.grokSessions, marksTool: .grok)
-        watchDirIfExists(roots.grokActiveSessionsJSON.deletingLastPathComponent(), marksTool: nil)
-        watchDirIfExists(roots.traeSessions, marksTool: .trae)
-        watchDirIfExists(roots.qoderProjects, marksTool: .qoder)
-        watchDirIfExists(roots.qoderCNProjects, marksTool: .qoder)
-        watchDirIfExists(roots.codebuddyProjects, marksTool: .codebuddy)
-        watchDirIfExists(roots.continueSessions, marksTool: .continuecli)
-        watchDBDir(roots.devinDB, marksTool: .devin)
-        watchDirIfExists(roots.devinSessions, marksTool: .devin)
-        for crushDB in discoveredCrushDBs() {
-            watchDBDir(crushDB, marksTool: .crush)
-        }
-        watchDirIfExists(roots.vibeUnifiedSessions, marksTool: .vibe)
-        watchDirIfExists(roots.auggieSessions, marksTool: .auggie)
-        watchDirIfExists(roots.rovodevSessions, marksTool: .rovodev)
-        watchDBDir(roots.hermesDB, marksTool: .hermes)
-        watchDirIfExists(roots.codebuffProjects, marksTool: .codebuff)
-        watchDirIfExists(roots.openclaudeProjects, marksTool: .openclaude)
-        watchDirIfExists(roots.openclaudeSessions, marksTool: .openclaude)
-        watchDirIfExists(roots.reasonixProjects, marksTool: .reasonix)
-        watchDirIfExists(roots.primeDaemonWorkers, marksTool: .primeagent)
-        watchDirIfExists(roots.primeSessions, marksTool: .primeagent)
-        watchDirIfExists(roots.jcodeActivePIDs, marksTool: .jcode)
-        watchDirIfExists(roots.jcodeStreamingPIDs, marksTool: .jcode)
-        watchDirIfExists(roots.jcodeSessions, marksTool: .jcode)
-        watchDirIfExists(roots.anteSessions, marksTool: .ante)
-        watchDirIfExists(roots.autohandActiveAgents, marksTool: .autohand)
-        watchDirIfExists(roots.autohandSessions, marksTool: .autohand)
-        watchDirIfExists(roots.commandcodeStatusDir, marksTool: .commandcode)
-        watchDirIfExists(roots.commandcodeProjects, marksTool: .commandcode)
-        watchDBDir(roots.openclawStateDB, marksTool: .openclaw)
-        watchDirIfExists(roots.openclawAgentsDir, marksTool: nil)
+        markIfDir(roots.copilotSessions, tool: .copilot)
+        for geminiTmp in roots.geminiTmpRoots { markIfDir(geminiTmp, tool: .gemini) }
+        markIfDir(roots.qwenProjects, tool: .qwen)
+        markIfDir(roots.kimiCodeSessions, tool: .kimi)
+        markIfDir(roots.kimiLegacySessions, tool: .kimi)
+        markIfDir(roots.cursorProjects, tool: .cursor)
+        markIfFile(roots.opencodeDB, tool: .opencode)
+        markIfFile(roots.opencodeServiceJSON, tool: .opencode)
+        markIfFile(roots.kiloDB, tool: .kilocode)
+        markIfFile(roots.mimoDB, tool: .mimocode)
+        markIfFile(roots.zcodeDB, tool: .zcode)
+        markIfFile(roots.clineDB, tool: .cline)
+        for minimaxDB in roots.minimaxDBs { markIfFile(minimaxDB, tool: .minimax) }
+        markIfDir(roots.piSessions, tool: .pi)
+        for dir in roots.ompSessions { markIfDir(dir, tool: .omp) }
+        markIfFile(roots.gooseDB, tool: .goose)
+        for dir in roots.kiroSessions { markIfDir(dir, tool: .kiro) }
+        markIfDir(roots.droidSessions, tool: .droid)
+        markIfDir(roots.museSessions, tool: .muse)
+        markIfDir(roots.grokSessions, tool: .grok)
+        markIfDir(roots.traeSessions, tool: .trae)
+        markIfDir(roots.qoderProjects, tool: .qoder)
+        markIfDir(roots.qoderCNProjects, tool: .qoder)
+        markIfDir(roots.codebuddyProjects, tool: .codebuddy)
+        markIfDir(roots.continueSessions, tool: .continuecli)
+        markIfFile(roots.devinDB, tool: .devin)
+        markIfDir(roots.devinSessions, tool: .devin)
+        for crushDB in discoveredCrushDBs() { markIfFile(crushDB, tool: .crush) }
+        markIfDir(roots.vibeUnifiedSessions, tool: .vibe)
+        markIfDir(roots.auggieSessions, tool: .auggie)
+        markIfDir(roots.rovodevSessions, tool: .rovodev)
+        markIfFile(roots.hermesDB, tool: .hermes)
+        markIfDir(roots.codebuffProjects, tool: .codebuff)
+        markIfDir(roots.openclaudeProjects, tool: .openclaude)
+        markIfDir(roots.openclaudeSessions, tool: .openclaude)
+        markIfDir(roots.reasonixProjects, tool: .reasonix)
+        markIfDir(roots.primeDaemonWorkers, tool: .primeagent)
+        markIfDir(roots.primeSessions, tool: .primeagent)
+        markIfDir(roots.jcodeActivePIDs, tool: .jcode)
+        markIfDir(roots.jcodeStreamingPIDs, tool: .jcode)
+        markIfDir(roots.jcodeSessions, tool: .jcode)
+        markIfDir(roots.anteSessions, tool: .ante)
+        markIfDir(roots.autohandActiveAgents, tool: .autohand)
+        markIfDir(roots.autohandSessions, tool: .autohand)
+        markIfDir(roots.commandcodeStatusDir, tool: .commandcode)
+        markIfDir(roots.commandcodeProjects, tool: .commandcode)
+        markIfFile(roots.openclawStateDB, tool: .openclaw)
 
         let sortedTools = configuredTools.sorted { $0.rawValue < $1.rawValue }
         let items = sortedTools.map { tool in
@@ -684,66 +711,264 @@ actor PassiveAgentMonitor {
             hasConfiguredSource: !items.isEmpty,
             items: items
         ))
+    }
+
+    private func updateFSEventsWatcher(for activeTools: Set<AgentToolKind>) {
+        guard !activeTools.isEmpty else {
+            watcher?.updateWatchedPaths([])
+            return
+        }
+
+        let fm = FileManager.default
+        var existingDirectories: [String] = []
+
+        func watchDirIfExists(_ url: URL) {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                existingDirectories.append(url.path)
+            }
+        }
+        func watchDBDir(_ dbURL: URL) {
+            watchDirIfExists(dbURL.deletingLastPathComponent())
+        }
+
+        if activeTools.contains(.claude) {
+            watchDirIfExists(roots.claudeProjects)
+            watchDirIfExists(roots.claudeTeams)
+        }
+        if activeTools.contains(.codex) {
+            watchDirIfExists(roots.codexSessions)
+        }
+        if activeTools.contains(.antigravity) {
+            var mergedAgyWorkspaces: [String: String] = [:]
+            for agy in roots.antigravityRoots {
+                watchDirIfExists(agy.brain)
+                watchDirIfExists(agy.conversations)
+                let loaded = AntigravityTranscriptParser.loadConversationWorkspaces(from: agy.workspaceCache)
+                for (convID, path) in loaded {
+                    mergedAgyWorkspaces[convID] = path
+                }
+            }
+            antigravityWorkspaces = mergedAgyWorkspaces
+        }
+        if activeTools.contains(.copilot) { watchDirIfExists(roots.copilotSessions) }
+        if activeTools.contains(.gemini) {
+            for geminiTmp in roots.geminiTmpRoots { watchDirIfExists(geminiTmp) }
+        }
+        if activeTools.contains(.qwen) {
+            watchDirIfExists(roots.qwenProjects)
+            watchDirIfExists(roots.qwenActiveSessions)
+        }
+        if activeTools.contains(.kimi) {
+            watchDirIfExists(roots.kimiCodeSessions)
+            watchDirIfExists(roots.kimiLegacySessions)
+        }
+        if activeTools.contains(.cursor) { watchDirIfExists(roots.cursorProjects) }
+        if activeTools.contains(.opencode) {
+            watchDBDir(roots.opencodeDB)
+            watchDirIfExists(roots.opencodeServiceJSON.deletingLastPathComponent())
+        }
+        if activeTools.contains(.kilocode) { watchDBDir(roots.kiloDB) }
+        if activeTools.contains(.mimocode) { watchDBDir(roots.mimoDB) }
+        if activeTools.contains(.zcode) { watchDBDir(roots.zcodeDB) }
+        if activeTools.contains(.cline) { watchDBDir(roots.clineDB) }
+        if activeTools.contains(.minimax) {
+            for minimaxDB in roots.minimaxDBs { watchDBDir(minimaxDB) }
+        }
+        if activeTools.contains(.pi) { watchDirIfExists(roots.piSessions) }
+        if activeTools.contains(.omp) {
+            for dir in roots.ompSessions { watchDirIfExists(dir) }
+            watchDirIfExists(roots.ompOwners)
+        }
+        if activeTools.contains(.goose) { watchDBDir(roots.gooseDB) }
+        if activeTools.contains(.kiro) {
+            for dir in roots.kiroSessions { watchDirIfExists(dir) }
+        }
+        if activeTools.contains(.droid) { watchDirIfExists(roots.droidSessions) }
+        if activeTools.contains(.muse) { watchDirIfExists(roots.museSessions) }
+        if activeTools.contains(.grok) {
+            watchDirIfExists(roots.grokSessions)
+            watchDirIfExists(roots.grokActiveSessionsJSON.deletingLastPathComponent())
+        }
+        if activeTools.contains(.trae) { watchDirIfExists(roots.traeSessions) }
+        if activeTools.contains(.qoder) {
+            watchDirIfExists(roots.qoderProjects)
+            watchDirIfExists(roots.qoderCNProjects)
+        }
+        if activeTools.contains(.codebuddy) { watchDirIfExists(roots.codebuddyProjects) }
+        if activeTools.contains(.continuecli) { watchDirIfExists(roots.continueSessions) }
+        if activeTools.contains(.devin) {
+            watchDBDir(roots.devinDB)
+            watchDirIfExists(roots.devinSessions)
+        }
+        if activeTools.contains(.crush) {
+            for crushDB in discoveredCrushDBs() { watchDBDir(crushDB) }
+        }
+        if activeTools.contains(.vibe) { watchDirIfExists(roots.vibeUnifiedSessions) }
+        if activeTools.contains(.auggie) { watchDirIfExists(roots.auggieSessions) }
+        if activeTools.contains(.rovodev) { watchDirIfExists(roots.rovodevSessions) }
+        if activeTools.contains(.hermes) { watchDBDir(roots.hermesDB) }
+        if activeTools.contains(.codebuff) { watchDirIfExists(roots.codebuffProjects) }
+        if activeTools.contains(.openclaude) {
+            watchDirIfExists(roots.openclaudeProjects)
+            watchDirIfExists(roots.openclaudeSessions)
+        }
+        if activeTools.contains(.reasonix) { watchDirIfExists(roots.reasonixProjects) }
+        if activeTools.contains(.primeagent) {
+            watchDirIfExists(roots.primeDaemonWorkers)
+            watchDirIfExists(roots.primeSessions)
+        }
+        if activeTools.contains(.jcode) {
+            watchDirIfExists(roots.jcodeActivePIDs)
+            watchDirIfExists(roots.jcodeStreamingPIDs)
+            watchDirIfExists(roots.jcodeSessions)
+        }
+        if activeTools.contains(.ante) { watchDirIfExists(roots.anteSessions) }
+        if activeTools.contains(.autohand) {
+            watchDirIfExists(roots.autohandActiveAgents)
+            watchDirIfExists(roots.autohandSessions)
+        }
+        if activeTools.contains(.commandcode) {
+            watchDirIfExists(roots.commandcodeStatusDir)
+            watchDirIfExists(roots.commandcodeProjects)
+        }
+        if activeTools.contains(.openclaw) {
+            watchDBDir(roots.openclawStateDB)
+            watchDirIfExists(roots.openclawAgentsDir)
+        }
+
         watcher?.updateWatchedPaths(existingDirectories)
     }
 
-    // MARK: - Cold Start & FSEvents Handling
+    // MARK: - Targeted Activation Catch-Up, Exit Drain & FSEvents Handling
 
-    private func coldStartScan() {
-        let now = Date.now
+    private func scanJSONL(
+        for tools: Set<AgentToolKind>,
+        now: Date,
+        recentCreditCutoff: Date?
+    ) {
+        guard !tools.isEmpty else { return }
         let cutoff = now.addingTimeInterval(-Self.coldStartLookback)
 
-        scanClaudeTeams(now: now)
-        refreshQwenPIDRegistry()
+        if tools.contains(.claude) { scanClaudeTeams(now: now) }
+        if tools.contains(.qwen) { refreshQwenPIDRegistry() }
 
         var recentFiles: [URL] = []
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.claudeProjects, since: cutoff, maxDepth: 6))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.codexSessions, since: cutoff, maxDepth: 5))
-        for agy in roots.antigravityRoots {
-            recentFiles.append(contentsOf: findRecentAntigravityTranscripts(in: agy.brain, since: cutoff))
+        if tools.contains(.claude) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.claudeProjects, since: cutoff, maxDepth: 6))
         }
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.copilotSessions, since: cutoff, maxDepth: 3))
-        for geminiTmp in roots.geminiTmpRoots {
-            recentFiles.append(contentsOf: findRecentJSONL(in: geminiTmp, since: cutoff, maxDepth: 5))
+        if tools.contains(.codex) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.codexSessions, since: cutoff, maxDepth: 5))
         }
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.qwenProjects, since: cutoff, maxDepth: 4))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.kimiCodeSessions, since: cutoff, maxDepth: 6))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.kimiLegacySessions, since: cutoff, maxDepth: 4))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.cursorProjects, since: cutoff, maxDepth: 6))
-
-        // Wave 2 + Wave 3 JSONL cold start
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.piSessions, since: cutoff, maxDepth: 4))
-        for dir in roots.ompSessions {
-            recentFiles.append(contentsOf: findRecentJSONL(in: dir, since: cutoff, maxDepth: 4))
+        if tools.contains(.antigravity) {
+            for agy in roots.antigravityRoots {
+                recentFiles.append(contentsOf: findRecentAntigravityTranscripts(in: agy.brain, since: cutoff))
+            }
         }
-        for dir in roots.kiroSessions {
-            recentFiles.append(contentsOf: findRecentJSONL(in: dir, since: cutoff, maxDepth: 4))
+        if tools.contains(.copilot) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.copilotSessions, since: cutoff, maxDepth: 3))
         }
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.droidSessions, since: cutoff, maxDepth: 4))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.museSessions, since: cutoff, maxDepth: 6))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.grokSessions, since: cutoff, maxDepth: 4))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.traeSessions, since: cutoff, maxDepth: 5))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.qoderProjects, since: cutoff, maxDepth: 5))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.qoderCNProjects, since: cutoff, maxDepth: 5))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.codebuddyProjects, since: cutoff, maxDepth: 5))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.devinSessions, since: cutoff, maxDepth: 4))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.vibeUnifiedSessions, since: cutoff, maxDepth: 3))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.auggieSessions, since: cutoff, maxDepth: 4))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.openclaudeProjects, since: cutoff, maxDepth: 5))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.reasonixProjects, since: cutoff, maxDepth: 5))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.primeDaemonWorkers, since: cutoff, maxDepth: 4))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.primeSessions, since: cutoff, maxDepth: 3))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.jcodeSessions, since: cutoff, maxDepth: 3))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.anteSessions, since: cutoff, maxDepth: 3))
-        recentFiles.append(contentsOf: findRecentJSONL(in: roots.commandcodeProjects, since: cutoff, maxDepth: 5))
+        if tools.contains(.gemini) {
+            for geminiTmp in roots.geminiTmpRoots {
+                recentFiles.append(contentsOf: findRecentJSONL(in: geminiTmp, since: cutoff, maxDepth: 5))
+            }
+        }
+        if tools.contains(.qwen) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.qwenProjects, since: cutoff, maxDepth: 4))
+        }
+        if tools.contains(.kimi) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.kimiCodeSessions, since: cutoff, maxDepth: 6))
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.kimiLegacySessions, since: cutoff, maxDepth: 4))
+        }
+        if tools.contains(.cursor) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.cursorProjects, since: cutoff, maxDepth: 6))
+        }
+        if tools.contains(.pi) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.piSessions, since: cutoff, maxDepth: 4))
+        }
+        if tools.contains(.omp) {
+            for dir in roots.ompSessions {
+                recentFiles.append(contentsOf: findRecentJSONL(in: dir, since: cutoff, maxDepth: 4))
+            }
+        }
+        if tools.contains(.kiro) {
+            for dir in roots.kiroSessions {
+                recentFiles.append(contentsOf: findRecentJSONL(in: dir, since: cutoff, maxDepth: 4))
+            }
+        }
+        if tools.contains(.droid) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.droidSessions, since: cutoff, maxDepth: 4))
+        }
+        if tools.contains(.muse) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.museSessions, since: cutoff, maxDepth: 6))
+        }
+        if tools.contains(.grok) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.grokSessions, since: cutoff, maxDepth: 4))
+        }
+        if tools.contains(.trae) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.traeSessions, since: cutoff, maxDepth: 5))
+        }
+        if tools.contains(.qoder) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.qoderProjects, since: cutoff, maxDepth: 5))
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.qoderCNProjects, since: cutoff, maxDepth: 5))
+        }
+        if tools.contains(.codebuddy) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.codebuddyProjects, since: cutoff, maxDepth: 5))
+        }
+        if tools.contains(.devin) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.devinSessions, since: cutoff, maxDepth: 4))
+        }
+        if tools.contains(.vibe) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.vibeUnifiedSessions, since: cutoff, maxDepth: 3))
+        }
+        if tools.contains(.auggie) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.auggieSessions, since: cutoff, maxDepth: 4))
+        }
+        if tools.contains(.openclaude) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.openclaudeProjects, since: cutoff, maxDepth: 5))
+        }
+        if tools.contains(.reasonix) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.reasonixProjects, since: cutoff, maxDepth: 5))
+        }
+        if tools.contains(.primeagent) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.primeDaemonWorkers, since: cutoff, maxDepth: 4))
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.primeSessions, since: cutoff, maxDepth: 3))
+        }
+        if tools.contains(.jcode) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.jcodeSessions, since: cutoff, maxDepth: 3))
+        }
+        if tools.contains(.ante) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.anteSessions, since: cutoff, maxDepth: 3))
+        }
+        if tools.contains(.commandcode) {
+            recentFiles.append(contentsOf: findRecentJSONL(in: roots.commandcodeProjects, since: cutoff, maxDepth: 5))
+        }
 
         for fileURL in recentFiles {
-            ingestFile(fileURL, now: now, baselineOnly: true)
+            let isBaselineOnly: Bool
+            if let recentCreditCutoff {
+                let mod = modificationDate(of: fileURL) ?? .distantPast
+                isBaselineOnly = mod < recentCreditCutoff
+            } else {
+                isBaselineOnly = true
+            }
+            ingestFile(fileURL, now: now, baselineOnly: isBaselineOnly)
         }
+    }
+
+    private func drainExpiredTools(_ expiredTools: Set<AgentToolKind>, now: Date) {
+        for (url, key) in fileToKey where expiredTools.contains(key.tool) {
+            ingestFile(url, now: now, baselineOnly: false)
+        }
+        pollSQLiteSources(for: expiredTools, now: now, force: false, baselineOnly: false)
+        pollSnapshotAndAuxiliarySources(for: expiredTools, now: now, baselineOnly: false)
     }
 
     private func handleChangedPaths(_ paths: [String]) {
         guard isRunning else { return }
+        let activeTools = activationGate.currentMonitoredTools
+        guard !activeTools.isEmpty else { return }
+
         let now = Date.now
         var touched = false
         var shouldPollSQLite = false
@@ -774,7 +999,8 @@ actor PassiveAgentMonitor {
                 continue
             }
 
-            if url == roots.opencodeServiceJSON.resolvingSymlinksInPath().standardizedFileURL {
+            if url == roots.opencodeServiceJSON.resolvingSymlinksInPath().standardizedFileURL,
+               activeTools.contains(.opencode) {
                 Task { [weak self] in
                     guard let self else { return }
                     await self.pollOpenCodeService(now: .now)
@@ -794,16 +1020,16 @@ actor PassiveAgentMonitor {
             }
         }
 
-        if shouldRefreshQwenPIDs {
+        if shouldRefreshQwenPIDs, activeTools.contains(.qwen) {
             refreshQwenPIDRegistry()
         }
         if shouldPollSQLite {
-            if pollSQLiteSources(now: now, force: false) {
+            if pollSQLiteSources(for: activeTools, now: now, force: false) {
                 touched = true
             }
         }
         if shouldPollAux {
-            if pollSnapshotAndAuxiliarySources(now: now, baselineOnly: false) {
+            if pollSnapshotAndAuxiliarySources(for: activeTools, now: now, baselineOnly: false) {
                 touched = true
             }
         }
@@ -1193,172 +1419,202 @@ actor PassiveAgentMonitor {
     // MARK: - SQLite WAL Polling
 
     @discardableResult
-    private func pollSQLiteSources(now: Date, force: Bool, baselineOnly: Bool = false) -> Bool {
+    private func pollSQLiteSources(
+        for tools: Set<AgentToolKind>,
+        now: Date,
+        force: Bool,
+        baselineOnly: Bool = false,
+        recentCreditCutoff: Date? = nil
+    ) -> Bool {
+        guard !tools.isEmpty else { return false }
         let cutoff = now.addingTimeInterval(-Self.coldStartLookback)
         var changed = false
 
         // 1. Antigravity conversation DBs (authoritative WAITING / ERROR / DONE step states)
         let fm = FileManager.default
-        for agy in roots.antigravityRoots {
-            guard fm.fileExists(atPath: agy.conversations.path),
-                  let items = try? fm.contentsOfDirectory(
-                      at: agy.conversations,
-                      includingPropertiesForKeys: [.contentModificationDateKey],
-                      options: [.skipsHiddenFiles]
-                  )
-            else { continue }
-
-            for item in items where item.pathExtension == "db" {
-                let dbURL = item.resolvingSymlinksInPath().standardizedFileURL
-                guard let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: dbURL),
-                      mod >= cutoff
-                else { continue }
-                if !force, lastObservedDBModTime[dbURL] == mod { continue }
-                lastObservedDBModTime[dbURL] = mod
-
-                guard let convID = AntigravityTranscriptParser.conversationID(fromDBURL: dbURL),
-                      let obs = AntigravityConversationDBReader.readObservation(
-                          dbURL: dbURL,
-                          conversationID: convID,
-                          surface: agy.surface,
-                          workspacePath: antigravityWorkspaces[convID],
-                          now: now
+        if tools.contains(.antigravity) {
+            for agy in roots.antigravityRoots {
+                guard fm.fileExists(atPath: agy.conversations.path),
+                      let items = try? fm.contentsOfDirectory(
+                          at: agy.conversations,
+                          includingPropertiesForKeys: [.contentModificationDateKey],
+                          options: [.skipsHiddenFiles]
                       )
                 else { continue }
 
-                if ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                    changed = true
+                for item in items where item.pathExtension == "db" {
+                    let dbURL = item.resolvingSymlinksInPath().standardizedFileURL
+                    guard let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: dbURL),
+                          mod >= cutoff
+                    else { continue }
+                    if !force, lastObservedDBModTime[dbURL] == mod { continue }
+                    lastObservedDBModTime[dbURL] = mod
+
+                    guard let convID = AntigravityTranscriptParser.conversationID(fromDBURL: dbURL),
+                          let obs = AntigravityConversationDBReader.readObservation(
+                              dbURL: dbURL,
+                              conversationID: convID,
+                              surface: agy.surface,
+                              workspacePath: antigravityWorkspaces[convID],
+                              now: now
+                          )
+                    else { continue }
+
+                    if ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                        changed = true
+                    }
                 }
             }
         }
 
         // 2. OpenCode SQLite family (+ Charm Crush discovered project DBs)
-        var openCodeFamilyDBs: [(URL, AgentToolKind)] = [
-            (roots.opencodeDB, .opencode),
-            (roots.kiloDB, .kilocode),
-            (roots.mimoDB, .mimocode),
-            (roots.zcodeDB, .zcode),
-        ]
-        for crushDB in discoveredCrushDBs() {
-            openCodeFamilyDBs.append((crushDB, .crush))
+        var openCodeFamilyDBs: [(URL, AgentToolKind)] = []
+        if tools.contains(.opencode) { openCodeFamilyDBs.append((roots.opencodeDB, .opencode)) }
+        if tools.contains(.kilocode) { openCodeFamilyDBs.append((roots.kiloDB, .kilocode)) }
+        if tools.contains(.mimocode) { openCodeFamilyDBs.append((roots.mimoDB, .mimocode)) }
+        if tools.contains(.zcode) { openCodeFamilyDBs.append((roots.zcodeDB, .zcode)) }
+        if tools.contains(.crush) {
+            for crushDB in discoveredCrushDBs() {
+                openCodeFamilyDBs.append((crushDB, .crush))
+            }
         }
 
         for (rawDBURL, tool) in openCodeFamilyDBs {
-            if pollOpenCodeFamilyDB(rawDBURL, tool: tool, cutoff: cutoff, now: now, force: force, baselineOnly: baselineOnly) {
+            if pollOpenCodeFamilyDB(
+                rawDBURL,
+                tool: tool,
+                cutoff: cutoff,
+                now: now,
+                force: force,
+                baselineOnly: baselineOnly,
+                recentCreditCutoff: recentCreditCutoff
+            ) {
                 changed = true
             }
         }
 
         // 3. Cline SQLite (CLI v3 + VS Code v4 shared sessions.db)
-        let clineURL = roots.clineDB.resolvingSymlinksInPath().standardizedFileURL
-        if fm.fileExists(atPath: clineURL.path) {
-            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: clineURL)
-            if force || mod != lastObservedDBModTime[clineURL] {
-                if let mod { lastObservedDBModTime[clineURL] = mod }
-                let observations = ClineSQLiteReader.readObservations(
-                    dbURL: clineURL,
-                    since: cutoff,
-                    now: now,
-                    pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
-                )
-                for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                    changed = true
+        if tools.contains(.cline) {
+            let clineURL = roots.clineDB.resolvingSymlinksInPath().standardizedFileURL
+            if fm.fileExists(atPath: clineURL.path) {
+                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: clineURL)
+                if force || mod != lastObservedDBModTime[clineURL] {
+                    if let mod { lastObservedDBModTime[clineURL] = mod }
+                    let observations = ClineSQLiteReader.readObservations(
+                        dbURL: clineURL,
+                        since: cutoff,
+                        now: now,
+                        pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                    )
+                    for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                        changed = true
+                    }
                 }
             }
         }
 
         // 4. MiniMax Code SQLite (mcode CLI + Desktop shared v2/sqlite/runtime-state.sqlite)
-        var polledMiniMaxPaths: Set<String> = []
-        for rawMiniMaxDB in roots.minimaxDBs {
-            let minimaxURL = rawMiniMaxDB.resolvingSymlinksInPath().standardizedFileURL
-            guard polledMiniMaxPaths.insert(minimaxURL.path).inserted,
-                  fm.fileExists(atPath: minimaxURL.path)
-            else { continue }
-            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: minimaxURL)
-            if force || mod != lastObservedDBModTime[minimaxURL] {
-                if let mod { lastObservedDBModTime[minimaxURL] = mod }
-                let observations = MiniMaxSQLiteReader.readObservations(
-                    dbURL: minimaxURL,
-                    since: cutoff,
-                    now: now,
-                    pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
-                )
-                for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                    changed = true
+        if tools.contains(.minimax) {
+            var polledMiniMaxPaths: Set<String> = []
+            for rawMiniMaxDB in roots.minimaxDBs {
+                let minimaxURL = rawMiniMaxDB.resolvingSymlinksInPath().standardizedFileURL
+                guard polledMiniMaxPaths.insert(minimaxURL.path).inserted,
+                      fm.fileExists(atPath: minimaxURL.path)
+                else { continue }
+                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: minimaxURL)
+                if force || mod != lastObservedDBModTime[minimaxURL] {
+                    if let mod { lastObservedDBModTime[minimaxURL] = mod }
+                    let observations = MiniMaxSQLiteReader.readObservations(
+                        dbURL: minimaxURL,
+                        since: cutoff,
+                        now: now,
+                        pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                    )
+                    for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                        changed = true
+                    }
                 }
             }
         }
 
         // 5. Block Goose SQLite
-        let gooseURL = roots.gooseDB.resolvingSymlinksInPath().standardizedFileURL
-        if fm.fileExists(atPath: gooseURL.path) {
-            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: gooseURL)
-            if force || mod != lastObservedDBModTime[gooseURL] {
-                if let mod { lastObservedDBModTime[gooseURL] = mod }
-                for obs in GooseSQLiteReader.readObservations(dbURL: gooseURL, since: cutoff, now: now)
-                    where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                    changed = true
+        if tools.contains(.goose) {
+            let gooseURL = roots.gooseDB.resolvingSymlinksInPath().standardizedFileURL
+            if fm.fileExists(atPath: gooseURL.path) {
+                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: gooseURL)
+                if force || mod != lastObservedDBModTime[gooseURL] {
+                    if let mod { lastObservedDBModTime[gooseURL] = mod }
+                    for obs in GooseSQLiteReader.readObservations(dbURL: gooseURL, since: cutoff, now: now)
+                        where ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                        changed = true
+                    }
                 }
             }
         }
 
         // 6. Nous Hermes SQLite + PID active_sessions.json
-        let hermesURL = roots.hermesDB.resolvingSymlinksInPath().standardizedFileURL
-        if fm.fileExists(atPath: hermesURL.path) {
-            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: hermesURL)
-            if force || mod != lastObservedDBModTime[hermesURL] {
-                if let mod { lastObservedDBModTime[hermesURL] = mod }
-                let activePIDs = (try? Data(contentsOf: roots.hermesActiveSessionsJSON))
-                    .map(HermesSQLiteReader.parseActivePIDs(data:)) ?? [:]
-                let observations = HermesSQLiteReader.readObservations(
-                    dbURL: hermesURL,
-                    activePIDs: activePIDs,
-                    since: cutoff,
-                    now: now,
-                    pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
-                )
-                for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                    changed = true
+        if tools.contains(.hermes) {
+            let hermesURL = roots.hermesDB.resolvingSymlinksInPath().standardizedFileURL
+            if fm.fileExists(atPath: hermesURL.path) {
+                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: hermesURL)
+                if force || mod != lastObservedDBModTime[hermesURL] {
+                    if let mod { lastObservedDBModTime[hermesURL] = mod }
+                    let activePIDs = (try? Data(contentsOf: roots.hermesActiveSessionsJSON))
+                        .map(HermesSQLiteReader.parseActivePIDs(data:)) ?? [:]
+                    let observations = HermesSQLiteReader.readObservations(
+                        dbURL: hermesURL,
+                        activePIDs: activePIDs,
+                        since: cutoff,
+                        now: now,
+                        pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                    )
+                    for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                        changed = true
+                    }
                 }
             }
         }
 
         // 7. Cognition Devin CLI SQLite
-        let devinURL = roots.devinDB.resolvingSymlinksInPath().standardizedFileURL
-        if fm.fileExists(atPath: devinURL.path) {
-            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: devinURL)
-            if force || mod != lastObservedDBModTime[devinURL] {
-                if let mod { lastObservedDBModTime[devinURL] = mod }
-                for obs in DevinSQLiteReader.readObservations(dbURL: devinURL, since: cutoff, now: now)
-                    where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                    changed = true
+        if tools.contains(.devin) {
+            let devinURL = roots.devinDB.resolvingSymlinksInPath().standardizedFileURL
+            if fm.fileExists(atPath: devinURL.path) {
+                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: devinURL)
+                if force || mod != lastObservedDBModTime[devinURL] {
+                    if let mod { lastObservedDBModTime[devinURL] = mod }
+                    for obs in DevinSQLiteReader.readObservations(dbURL: devinURL, since: cutoff, now: now)
+                        where ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                        changed = true
+                    }
                 }
             }
         }
 
         // 8. OpenClaw state + agent SQLite DBs (read-only metadata & operator_approvals)
-        let openclawStateURL = roots.openclawStateDB.resolvingSymlinksInPath().standardizedFileURL
-        if fm.fileExists(atPath: openclawStateURL.path) {
-            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: openclawStateURL)
-            if force || mod != lastObservedDBModTime[openclawStateURL] {
-                if let mod { lastObservedDBModTime[openclawStateURL] = mod }
-                for obs in OpenClawSQLiteReader.readApprovalObservations(stateDBURL: openclawStateURL, since: cutoff, now: now)
-                    where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                    changed = true
+        if tools.contains(.openclaw) {
+            let openclawStateURL = roots.openclawStateDB.resolvingSymlinksInPath().standardizedFileURL
+            if fm.fileExists(atPath: openclawStateURL.path) {
+                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: openclawStateURL)
+                if force || mod != lastObservedDBModTime[openclawStateURL] {
+                    if let mod { lastObservedDBModTime[openclawStateURL] = mod }
+                    for obs in OpenClawSQLiteReader.readApprovalObservations(stateDBURL: openclawStateURL, since: cutoff, now: now)
+                        where ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                        changed = true
+                    }
                 }
             }
-        }
-        if fm.fileExists(atPath: roots.openclawAgentsDir.path),
-           let agentDirs = try? fm.contentsOfDirectory(at: roots.openclawAgentsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            for agentDir in agentDirs {
-                let dbURL = agentDir.appendingPathComponent("agent/openclaw-agent.sqlite").resolvingSymlinksInPath().standardizedFileURL
-                guard fm.fileExists(atPath: dbURL.path) else { continue }
-                let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: dbURL)
-                if force || mod != lastObservedDBModTime[dbURL] {
-                    if let mod { lastObservedDBModTime[dbURL] = mod }
-                    for obs in OpenClawSQLiteReader.readAgentObservations(agentDBURL: dbURL, since: cutoff, now: now)
-                        where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
-                        changed = true
+            if fm.fileExists(atPath: roots.openclawAgentsDir.path),
+               let agentDirs = try? fm.contentsOfDirectory(at: roots.openclawAgentsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                for agentDir in agentDirs {
+                    let dbURL = agentDir.appendingPathComponent("agent/openclaw-agent.sqlite").resolvingSymlinksInPath().standardizedFileURL
+                    guard fm.fileExists(atPath: dbURL.path) else { continue }
+                    let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: dbURL)
+                    if force || mod != lastObservedDBModTime[dbURL] {
+                        if let mod { lastObservedDBModTime[dbURL] = mod }
+                        for obs in OpenClawSQLiteReader.readAgentObservations(agentDBURL: dbURL, since: cutoff, now: now)
+                            where ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
+                            changed = true
+                        }
                     }
                 }
             }
@@ -1381,7 +1637,13 @@ actor PassiveAgentMonitor {
     // MARK: - Wave 2 + Wave 3 Snapshot JSONs & PID Registries
 
     @discardableResult
-    private func pollSnapshotAndAuxiliarySources(now: Date, baselineOnly: Bool) -> Bool {
+    private func pollSnapshotAndAuxiliarySources(
+        for tools: Set<AgentToolKind>,
+        now: Date,
+        baselineOnly: Bool,
+        recentCreditCutoff: Date? = nil
+    ) -> Bool {
+        guard !tools.isEmpty else { return false }
         let fm = FileManager.default
         let cutoff = now.addingTimeInterval(-Self.coldStartLookback)
         var changed = false
@@ -1395,9 +1657,19 @@ actor PassiveAgentMonitor {
             return (data, mod)
         }
 
+        func effectiveBaselineOnly(for sample: TokenUsageSample) -> Bool {
+            if baselineOnly { return true }
+            if let recentCreditCutoff,
+               voyageLedger.watermarks[sample.scopeKey] == nil,
+               sample.timestamp < recentCreditCutoff {
+                return true
+            }
+            return false
+        }
+
         func ingestSnapshot(_ obs: SnapshotSessionObservation, for url: URL) {
             let std = url.resolvingSymlinksInPath().standardizedFileURL
-            if let token = obs.tokenUsage, recordTokenUsage(token, baselineOnly: baselineOnly) {
+            if let token = obs.tokenUsage, recordTokenUsage(token, baselineOnly: effectiveBaselineOnly(for: token)) {
                 changed = true
             }
             if lastSnapshotSignature[std] != obs.signature {
@@ -1408,7 +1680,8 @@ actor PassiveAgentMonitor {
         }
 
         // 1. Continue CLI (~/.continue/sessions/<uuid>.json)
-        if fm.fileExists(atPath: roots.continueSessions.path),
+        if tools.contains(.continuecli),
+           fm.fileExists(atPath: roots.continueSessions.path),
            let files = try? fm.contentsOfDirectory(at: roots.continueSessions, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
             for file in files where file.pathExtension == "json" {
                 if let (data, mod) = readIfChanged(file),
@@ -1419,7 +1692,8 @@ actor PassiveAgentMonitor {
         }
 
         // 2. Atlassian Rovo Dev (~/.rovodev/sessions/<uuid>/{session_context,metadata}.json)
-        if fm.fileExists(atPath: roots.rovodevSessions.path),
+        if tools.contains(.rovodev),
+           fm.fileExists(atPath: roots.rovodevSessions.path),
            let dirs = try? fm.contentsOfDirectory(at: roots.rovodevSessions, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             for dir in dirs {
                 let ctxURL = dir.appendingPathComponent("session_context.json")
@@ -1431,14 +1705,14 @@ actor PassiveAgentMonitor {
                 if let (data, mod) = readIfChanged(metaURL),
                    let obs = RovoDevSnapshotReader.parse(data: data, fileURL: metaURL, fallbackTimestamp: mod),
                    let token = obs.tokenUsage,
-                   recordTokenUsage(token, baselineOnly: baselineOnly) {
+                   recordTokenUsage(token, baselineOnly: effectiveBaselineOnly(for: token)) {
                     changed = true
                 }
             }
         }
 
         // 3. Codebuff / Freebuff (~/.config/manicode/projects/<base>/chats/<id>/run-state.json)
-        if fm.fileExists(atPath: roots.codebuffProjects.path) {
+        if tools.contains(.codebuff), fm.fileExists(atPath: roots.codebuffProjects.path) {
             for file in findRecentNamedFiles(in: roots.codebuffProjects, named: "run-state.json", since: cutoff, maxDepth: 4) {
                 if let (data, mod) = readIfChanged(file),
                    let obs = CodebuffSnapshotReader.parseRunState(data: data, fileURL: file, fallbackTimestamp: mod) {
@@ -1448,7 +1722,8 @@ actor PassiveAgentMonitor {
         }
 
         // 4. Augment Auggie 0.x legacy JSON snapshots (~/.augment/sessions/*.json)
-        if fm.fileExists(atPath: roots.auggieSessions.path),
+        if tools.contains(.auggie),
+           fm.fileExists(atPath: roots.auggieSessions.path),
            let files = try? fm.contentsOfDirectory(at: roots.auggieSessions, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
             for file in files where file.pathExtension == "json" {
                 if let (data, mod) = readIfChanged(file),
@@ -1459,12 +1734,12 @@ actor PassiveAgentMonitor {
         }
 
         // 5. Factory Droid .settings.json cumulative token usage
-        if fm.fileExists(atPath: roots.droidSessions.path) {
+        if tools.contains(.droid), fm.fileExists(atPath: roots.droidSessions.path) {
             for file in findRecentFilesWithSuffix(in: roots.droidSessions, suffix: ".settings.json", since: cutoff, maxDepth: 4) {
                 if let (data, mod) = readIfChanged(file) {
                     let sid = file.lastPathComponent.replacingOccurrences(of: ".settings.json", with: "")
                     if let sample = FactoryDroidParser.parseSettingsTokenUsage(data: data, sessionID: sid, timestamp: mod),
-                       recordTokenUsage(sample, baselineOnly: baselineOnly) {
+                       recordTokenUsage(sample, baselineOnly: effectiveBaselineOnly(for: sample)) {
                         changed = true
                     }
                 }
@@ -1472,12 +1747,12 @@ actor PassiveAgentMonitor {
         }
 
         // 6. Mistral Vibe meta.json token usage
-        if fm.fileExists(atPath: roots.vibeUnifiedSessions.path) {
+        if tools.contains(.vibe), fm.fileExists(atPath: roots.vibeUnifiedSessions.path) {
             for file in findRecentNamedFiles(in: roots.vibeUnifiedSessions, named: "meta.json", since: cutoff, maxDepth: 3) {
                 if let (data, mod) = readIfChanged(file) {
                     let sid = file.deletingLastPathComponent().lastPathComponent
                     if let sample = MistralVibeParser.parseMetaTokenUsage(data: data, sessionID: sid, timestamp: mod),
-                       recordTokenUsage(sample, baselineOnly: baselineOnly) {
+                       recordTokenUsage(sample, baselineOnly: effectiveBaselineOnly(for: sample)) {
                         changed = true
                     }
                 }
@@ -1485,7 +1760,8 @@ actor PassiveAgentMonitor {
         }
 
         // 7. OpenClaude real-time PID status JSONs (~/.openclaude/sessions/<pid>.json)
-        if fm.fileExists(atPath: roots.openclaudeSessions.path),
+        if tools.contains(.openclaude),
+           fm.fileExists(atPath: roots.openclaudeSessions.path),
            let files = try? fm.contentsOfDirectory(at: roots.openclaudeSessions, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
             for file in files where file.pathExtension == "json" {
                 if let (data, mod) = readIfChanged(file),
@@ -1503,36 +1779,39 @@ actor PassiveAgentMonitor {
         }
 
         // 8. Autohand active-agents/*.json + sessions/*/metadata.json
-        if fm.fileExists(atPath: roots.autohandActiveAgents.path),
-           let files = try? fm.contentsOfDirectory(at: roots.autohandActiveAgents, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
-            for file in files where file.pathExtension == "json" {
-                if let (data, mod) = readIfChanged(file),
-                   let obs = AutohandParser.parseActiveAgentJSON(
-                       data: data,
-                       fileURL: file,
-                       fallbackTimestamp: mod,
-                       pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
-                   ) {
-                    if let pid = obs.pid { auxLivePIDOwners[obs.event.key] = pid }
-                    let sig = "autohand:\(obs.event.kind):\(Int64(obs.event.timestamp.timeIntervalSince1970 * 1000))"
-                    ingestSnapshot(SnapshotSessionObservation(event: obs.event, signature: sig), for: file)
+        if tools.contains(.autohand) {
+            if fm.fileExists(atPath: roots.autohandActiveAgents.path),
+               let files = try? fm.contentsOfDirectory(at: roots.autohandActiveAgents, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+                for file in files where file.pathExtension == "json" {
+                    if let (data, mod) = readIfChanged(file),
+                       let obs = AutohandParser.parseActiveAgentJSON(
+                           data: data,
+                           fileURL: file,
+                           fallbackTimestamp: mod,
+                           pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                       ) {
+                        if let pid = obs.pid { auxLivePIDOwners[obs.event.key] = pid }
+                        let sig = "autohand:\(obs.event.kind):\(Int64(obs.event.timestamp.timeIntervalSince1970 * 1000))"
+                        ingestSnapshot(SnapshotSessionObservation(event: obs.event, signature: sig), for: file)
+                    }
                 }
             }
-        }
-        if fm.fileExists(atPath: roots.autohandSessions.path) {
-            for file in findRecentNamedFiles(in: roots.autohandSessions, named: "metadata.json", since: cutoff, maxDepth: 3) {
-                if let (data, mod) = readIfChanged(file) {
-                    let sid = file.deletingLastPathComponent().lastPathComponent
-                    if let sample = AutohandParser.parseMetadataTokenUsage(data: data, sessionID: sid, timestamp: mod),
-                       recordTokenUsage(sample, baselineOnly: baselineOnly) {
-                        changed = true
+            if fm.fileExists(atPath: roots.autohandSessions.path) {
+                for file in findRecentNamedFiles(in: roots.autohandSessions, named: "metadata.json", since: cutoff, maxDepth: 3) {
+                    if let (data, mod) = readIfChanged(file) {
+                        let sid = file.deletingLastPathComponent().lastPathComponent
+                        if let sample = AutohandParser.parseMetadataTokenUsage(data: data, sessionID: sid, timestamp: mod),
+                           recordTokenUsage(sample, baselineOnly: effectiveBaselineOnly(for: sample)) {
+                            changed = true
+                        }
                     }
                 }
             }
         }
 
         // 9. Command Code session-messages/<uuid>.json
-        if fm.fileExists(atPath: roots.commandcodeStatusDir.path),
+        if tools.contains(.commandcode),
+           fm.fileExists(atPath: roots.commandcodeStatusDir.path),
            let files = try? fm.contentsOfDirectory(at: roots.commandcodeStatusDir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
             for file in files where file.pathExtension == "json" {
                 if let (data, mod) = readIfChanged(file),
@@ -1550,13 +1829,15 @@ actor PassiveAgentMonitor {
         }
 
         // 10. Live PID registries: Grok active_sessions.json, OMP session-owners, Jcode active_pids/streaming_pids
-        if fm.fileExists(atPath: roots.grokActiveSessionsJSON.path),
+        if tools.contains(.grok),
+           fm.fileExists(atPath: roots.grokActiveSessionsJSON.path),
            let data = try? Data(contentsOf: roots.grokActiveSessionsJSON) {
             for rec in GrokBuildParser.parseActiveSessions(data: data) where ProcessLivenessWatchdog.isProcessAlive(rec.pid) {
                 auxLivePIDOwners[CanonicalSessionKey(tool: .grok, nativeSessionID: rec.sessionID)] = rec.pid
             }
         }
-        if fm.fileExists(atPath: roots.ompOwners.path),
+        if tools.contains(.omp),
+           fm.fileExists(atPath: roots.ompOwners.path),
            let files = try? fm.contentsOfDirectory(at: roots.ompOwners, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             for file in files {
                 if let data = try? Data(contentsOf: file),
@@ -1567,30 +1848,32 @@ actor PassiveAgentMonitor {
                 }
             }
         }
-        for (dir, isStreaming) in [(roots.jcodeStreamingPIDs, true), (roots.jcodeActivePIDs, false)] {
-            guard fm.fileExists(atPath: dir.path),
-                  let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-            else { continue }
-            for file in files {
-                guard let pid = JcodeParser.parsePIDEntry(fileURL: file),
-                      ProcessLivenessWatchdog.isProcessAlive(pid)
+        if tools.contains(.jcode) {
+            for (dir, isStreaming) in [(roots.jcodeStreamingPIDs, true), (roots.jcodeActivePIDs, false)] {
+                guard fm.fileExists(atPath: dir.path),
+                      let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
                 else { continue }
-                let key = CanonicalSessionKey(tool: .jcode, nativeSessionID: "pid-\(pid)")
-                auxLivePIDOwners[key] = pid
-                let kind: RawEventKind = isStreaming ? .turnStarted : .sessionStarted
-                let sig = "jcode:\(pid):\(isStreaming)"
-                let std = file.resolvingSymlinksInPath().standardizedFileURL
-                if lastSnapshotSignature[std] != sig {
-                    lastSnapshotSignature[std] = sig
-                    tracker.ingest(RawAgentEvent(
-                        key: key,
-                        surface: .cli,
-                        kind: kind,
-                        timestamp: now,
-                        signalOrigin: .passive,
-                        hasLiveProcessHandle: true
-                    ))
-                    changed = true
+                for file in files {
+                    guard let pid = JcodeParser.parsePIDEntry(fileURL: file),
+                          ProcessLivenessWatchdog.isProcessAlive(pid)
+                    else { continue }
+                    let key = CanonicalSessionKey(tool: .jcode, nativeSessionID: "pid-\(pid)")
+                    auxLivePIDOwners[key] = pid
+                    let kind: RawEventKind = isStreaming ? .turnStarted : .sessionStarted
+                    let sig = "jcode:\(pid):\(isStreaming)"
+                    let std = file.resolvingSymlinksInPath().standardizedFileURL
+                    if lastSnapshotSignature[std] != sig {
+                        lastSnapshotSignature[std] = sig
+                        tracker.ingest(RawAgentEvent(
+                            key: key,
+                            surface: .cli,
+                            kind: kind,
+                            timestamp: now,
+                            signalOrigin: .passive,
+                            hasLiveProcessHandle: true
+                        ))
+                        changed = true
+                    }
                 }
             }
         }
@@ -1605,7 +1888,8 @@ actor PassiveAgentMonitor {
         cutoff: Date,
         now: Date,
         force: Bool,
-        baselineOnly: Bool = false
+        baselineOnly: Bool = false,
+        recentCreditCutoff: Date? = nil
     ) -> Bool {
         let dbURL = rawDBURL.resolvingSymlinksInPath().standardizedFileURL
         guard FileManager.default.fileExists(atPath: dbURL.path) else { return false }
@@ -1624,12 +1908,15 @@ actor PassiveAgentMonitor {
         for obs in observations {
             // Do not overwrite an active OpenCode 2 loopback approval/form prompt with DB working status.
             if tool == .opencode, openCodeServiceWaitingSig[obs.event.key] != nil {
-                if let tokenSample = obs.tokenUsage, recordTokenUsage(tokenSample, baselineOnly: baselineOnly) {
-                    changed = true
+                if let tokenSample = obs.tokenUsage {
+                    let effBase = baselineOnly || (recentCreditCutoff != nil && voyageLedger.watermarks[tokenSample.scopeKey] == nil && tokenSample.timestamp < recentCreditCutoff!)
+                    if recordTokenUsage(tokenSample, baselineOnly: effBase) {
+                        changed = true
+                    }
                 }
                 continue
             }
-            if ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+            if ingestSQLiteObservation(obs, baselineOnly: baselineOnly, recentCreditCutoff: recentCreditCutoff) {
                 changed = true
             }
         }
@@ -1637,7 +1924,11 @@ actor PassiveAgentMonitor {
     }
 
     @discardableResult
-    private func ingestSQLiteObservation(_ obs: SQLiteSessionObservation, baselineOnly: Bool = false) -> Bool {
+    private func ingestSQLiteObservation(
+        _ obs: SQLiteSessionObservation,
+        baselineOnly: Bool = false,
+        recentCreditCutoff: Date? = nil
+    ) -> Bool {
         if let pid = obs.ownerPID, pid > 0 {
             sqlitePIDOwners[obs.event.key] = pid
         } else if obs.event.hasLiveProcessHandle == false {
@@ -1651,8 +1942,14 @@ actor PassiveAgentMonitor {
             }
         }
         var changed = false
-        if let tokenSample = obs.tokenUsage, recordTokenUsage(tokenSample, baselineOnly: baselineOnly) {
-            changed = true
+        if let tokenSample = obs.tokenUsage {
+            let effBaseline = baselineOnly
+                || (recentCreditCutoff != nil
+                    && voyageLedger.watermarks[tokenSample.scopeKey] == nil
+                    && tokenSample.timestamp < recentCreditCutoff!)
+            if recordTokenUsage(tokenSample, baselineOnly: effBaseline) {
+                changed = true
+            }
         }
         if lastSQLiteSignature[obs.event.key] != obs.signature {
             lastSQLiteSignature[obs.event.key] = obs.signature
@@ -1805,13 +2102,14 @@ actor PassiveAgentMonitor {
 
     // MARK: - Reconciliation & Emission
 
-    private func reconcileAndSweep(now: Date) {
-        var prefixes: [String] = [
-            roots.claudeProjects.path,
-            roots.codexSessions.path,
-        ]
-        for agy in roots.antigravityRoots {
-            prefixes.append(agy.brain.path)
+    private func reconcileAndSweep(now: Date, activeTools: Set<AgentToolKind>) {
+        var prefixes: [String] = []
+        if activeTools.contains(.claude) { prefixes.append(roots.claudeProjects.path) }
+        if activeTools.contains(.codex) { prefixes.append(roots.codexSessions.path) }
+        if activeTools.contains(.antigravity) {
+            for agy in roots.antigravityRoots {
+                prefixes.append(agy.brain.path)
+            }
         }
         let existingPrefixes = prefixes.filter { FileManager.default.fileExists(atPath: $0) }
 
