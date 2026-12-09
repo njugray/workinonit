@@ -124,6 +124,12 @@ public enum AgentToolKind: String, Codable, Sendable, Equatable, Hashable, CaseI
     case windsurf
     case opencode
     case copilot
+    case qwen
+    case kimi
+    case kilocode
+    case mimocode
+    case zcode
+    case cline
     case custom
 
     public var defaultDisplayName: String {
@@ -136,6 +142,12 @@ public enum AgentToolKind: String, Codable, Sendable, Equatable, Hashable, CaseI
         case .windsurf: "Windsurf"
         case .opencode: "OpenCode"
         case .copilot: "Copilot CLI"
+        case .qwen: "Qwen Code"
+        case .kimi: "Kimi Code"
+        case .kilocode: "Kilo Code"
+        case .mimocode: "MiMo Code"
+        case .zcode: "ZCode"
+        case .cline: "Cline"
         case .custom: "Agent"
         }
     }

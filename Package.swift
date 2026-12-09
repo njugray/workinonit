@@ -22,7 +22,10 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "WorkinOnItCore"
+            name: "WorkinOnItCore",
+            linkerSettings: [
+                .linkedLibrary("sqlite3"),
+            ]
         ),
         .executableTarget(
             name: "WorkinOnItApp",

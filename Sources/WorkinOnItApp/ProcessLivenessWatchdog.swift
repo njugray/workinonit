@@ -9,11 +9,31 @@ enum ProcessLivenessWatchdog {
         "codex",
         "agy",
         "antigravity",
+        "language_server",
+        "copilot",
+        "gemini",
+        "qwen",
+        "kimi",
+        "cursor",
+        "opencode",
+        "kilo",
+        "mimo",
+        "zcode",
+        "cline",
         "node",
         "bun",
         "deno",
         "electron",
     ]
+
+    private static let exactProcessNames: Set<String> = [
+        "agent",
+    ]
+
+    static func isProcessAlive(_ pid: pid_t) -> Bool {
+        guard pid > 0 else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM
+    }
 
     static func openFilePaths(under prefixes: [String]) -> Set<String> {
         let normalizedPrefixes = prefixes.map { prefix in
@@ -45,7 +65,9 @@ enum ProcessLivenessWatchdog {
             guard nameLength > 0 else { continue }
             nameBuffer[min(Int(nameLength), nameBuffer.count - 1)] = 0
             let processName = String(cString: nameBuffer).lowercased()
-            guard candidateProcessTokens.contains(where: { processName.contains($0) }) else { continue }
+            let matchesToken = exactProcessNames.contains(processName)
+                || candidateProcessTokens.contains(where: { processName.contains($0) })
+            guard matchesToken else { continue }
 
             let fdBytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
             guard fdBytes > 0 else { continue }

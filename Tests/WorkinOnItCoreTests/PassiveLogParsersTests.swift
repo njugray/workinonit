@@ -132,4 +132,126 @@ final class PassiveLogParsersTests: XCTestCase {
         let done = try XCTUnwrap(AntigravityTranscriptParser.parse(line: doneLine, fileURL: normal, fallbackTimestamp: t0))
         XCTAssertEqual(done.kind, .turnCompleted)
     }
+
+    func testClaudeAssistantIsApiErrorAndAgentTeamsSidechainsAndInboxes() throws {
+        let t0 = Date(timeIntervalSince1970: 1_765_200_000)
+        let mainURL = tempRoot.appendingPathComponent("projects/repo/lead-1.jsonl")
+        let sideURL = tempRoot.appendingPathComponent("projects/repo/lead-1/subagents/agent-a1.jsonl")
+
+        // Fix: isApiErrorMessage appears on type == "assistant"
+        let apiErrLine = #"{"type":"assistant","sessionId":"lead-1","isApiErrorMessage":true,"timestamp":"2026-12-08T10:10:00.000Z","message":{"model":"<synthetic>"}}"#
+        let errEvent = try XCTUnwrap(ClaudeTranscriptParser.parse(line: apiErrLine, fileURL: mainURL, fallbackTimestamp: t0))
+        XCTAssertEqual(errEvent.key, CanonicalSessionKey(tool: .claude, nativeSessionID: "lead-1"))
+        XCTAssertEqual(errEvent.kind, .turnFailed(.failed))
+
+        // Sidechain Warmup probe must be filtered
+        let warmupLine = #"{"type":"user","isSidechain":true,"sessionId":"lead-1","agentId":"a1","message":{"role":"user","content":"Warmup"}}"#
+        XCTAssertNil(ClaudeTranscriptParser.parse(line: warmupLine, fileURL: sideURL, fallbackTimestamp: t0))
+
+        // Sidechain teammate gets isolated composite key without clobbering Lead
+        let sideToolLine = #"{"type":"assistant","isSidechain":true,"sessionId":"lead-1","agentId":"a1","timestamp":"2026-12-08T10:10:05.000Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"SendMessage"}]}}"#
+        let sideEvent = try XCTUnwrap(ClaudeTranscriptParser.parse(line: sideToolLine, fileURL: sideURL, fallbackTimestamp: t0))
+        XCTAssertEqual(sideEvent.key, CanonicalSessionKey(tool: .claude, nativeSessionID: "lead-1::a1"))
+        XCTAssertEqual(sideEvent.kind, .toolStarted(.subagent))
+
+        // Team config & inbox events
+        let cfgData = Data(#"{"teamName":"alpha","leadSessionId":"lead-1","members":[{"name":"researcher","agentId":"a1"}]}"#.utf8)
+        let cfg = try XCTUnwrap(ClaudeAgentTeamsParser.parseTeamConfig(data: cfgData, fallbackTeamName: "fallback"))
+        XCTAssertEqual(cfg.leadSessionID, "lead-1")
+        XCTAssertEqual(cfg.memberCount, 1)
+
+        let inboxJSON = #"""
+        [
+          {"from":"researcher","timestamp":"2026-12-08T10:10:06.000Z","text":"{\"type\":\"idle_notification\",\"agent_id\":\"a1\"}"},
+          {"from":"researcher","timestamp":"2026-12-08T10:10:07.000Z","text":"{\"type\":\"permission_request\",\"agent_id\":\"a1\",\"tool_name\":\"Bash\"}"},
+          {"from":"researcher","timestamp":"2026-12-08T10:10:08.000Z","text":"{\"type\":\"plan_approval_request\",\"agent_id\":\"a1\"}"},
+          {"from":"researcher","timestamp":"2026-12-08T10:10:09.000Z","text":"{\"type\":\"shutdown_approved\",\"agent_id\":\"a1\"}"}
+        ]
+        """#
+        let res1 = ClaudeAgentTeamsParser.parseInboxEvents(
+            data: Data(inboxJSON.utf8),
+            teamName: "alpha",
+            leadSessionID: cfg.leadSessionID,
+            fallbackTimestamp: t0,
+            skipCount: 0
+        )
+        XCTAssertEqual(res1.totalCount, 4)
+        XCTAssertEqual(res1.events.count, 3)
+        XCTAssertEqual(res1.events[0].key, CanonicalSessionKey(tool: .claude, nativeSessionID: "lead-1::a1"))
+        XCTAssertEqual(res1.events[0].kind, .waitingApproval(.shell))
+        XCTAssertEqual(res1.events[1].kind, .waitingInput)
+        XCTAssertEqual(res1.events[2].kind, .sessionEnded)
+
+        // Incremental skipCount avoids re-emitting old messages
+        let res2 = ClaudeAgentTeamsParser.parseInboxEvents(
+            data: Data(inboxJSON.utf8),
+            teamName: "alpha",
+            leadSessionID: cfg.leadSessionID,
+            fallbackTimestamp: t0,
+            skipCount: res1.totalCount
+        )
+        XCTAssertTrue(res2.events.isEmpty)
+        XCTAssertEqual(res2.totalCount, 4)
+    }
+
+    func testAntigravityWave0FixesAndMultiSurfaceDetection() throws {
+        let t0 = Date(timeIntervalSince1970: 1_765_200_000)
+        let cliURL = tempRoot.appendingPathComponent("antigravity-cli/brain/conv-1/.system_generated/logs/transcript.jsonl")
+        let desktopURL = tempRoot.appendingPathComponent("antigravity/brain/conv-1/.system_generated/logs/transcript.jsonl")
+        let ideURL = tempRoot.appendingPathComponent("antigravity-ide/brain/conv-1/.system_generated/logs/transcript.jsonl")
+
+        XCTAssertEqual(AntigravityTranscriptParser.detectSurface(for: cliURL), .cli)
+        XCTAssertEqual(AntigravityTranscriptParser.detectSurface(for: desktopURL), .desktop)
+        XCTAssertEqual(AntigravityTranscriptParser.detectSurface(for: ideURL), .ide)
+
+        // ERROR_MESSAGE even with status=DONE must emit .turnFailed(.failed)
+        let errLine = #"{"type":"ERROR_MESSAGE","status":"DONE","created_at":"2026-12-08T10:15:00.000Z"}"#
+        let err = try XCTUnwrap(AntigravityTranscriptParser.parse(line: errLine, fileURL: desktopURL, fallbackTimestamp: t0))
+        XCTAssertEqual(err.surface, .desktop)
+        XCTAssertEqual(err.kind, .turnFailed(.failed))
+
+        // SYSTEM_MESSAGE & daemon commands must be ignored
+        XCTAssertNil(AntigravityTranscriptParser.parse(
+            line: #"{"type":"SYSTEM_MESSAGE","status":"DONE"}"#,
+            fileURL: cliURL,
+            fallbackTimestamp: t0
+        ))
+        XCTAssertNil(AntigravityTranscriptParser.parse(
+            line: #"{"type":"RUN_COMMAND","status":"RUNNING","is_daemon":true}"#,
+            fileURL: cliURL,
+            fallbackTimestamp: t0
+        ))
+
+        // CHECKPOINT -> compacting, WAITING -> waitingApproval, CANCELED -> interrupted
+        let ckpt = try XCTUnwrap(AntigravityTranscriptParser.parse(
+            line: #"{"type":"CHECKPOINT","status":"RUNNING"}"#,
+            fileURL: cliURL,
+            fallbackTimestamp: t0
+        ))
+        XCTAssertEqual(ckpt.kind, .compacting)
+
+        let waiting = try XCTUnwrap(AntigravityTranscriptParser.parse(
+            line: #"{"type":"RUN_COMMAND","status":"WAITING"}"#,
+            fileURL: cliURL,
+            fallbackTimestamp: t0
+        ))
+        XCTAssertEqual(waiting.kind, .waitingApproval(nil))
+
+        let canceled = try XCTUnwrap(AntigravityTranscriptParser.parse(
+            line: #"{"type":"PLANNER_RESPONSE","status":"CANCELED"}"#,
+            fileURL: cliURL,
+            fallbackTimestamp: t0
+        ))
+        XCTAssertEqual(canceled.kind, .turnFailed(.interrupted))
+
+        // GENERIC tool step inherits prior PLANNER_RESPONSE tool category
+        let generic = try XCTUnwrap(AntigravityTranscriptParser.parse(
+            line: #"{"type":"GENERIC","status":"RUNNING"}"#,
+            fileURL: ideURL,
+            lastToolCategory: .edit,
+            fallbackTimestamp: t0
+        ))
+        XCTAssertEqual(generic.surface, .ide)
+        XCTAssertEqual(generic.kind, .toolStarted(.edit))
+    }
 }

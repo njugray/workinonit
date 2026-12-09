@@ -588,6 +588,10 @@ public struct AgentVesselSlot: Sendable {
         AgentVesselSlot(homePlanet: .mars, beltAngleOffsetRad: -0.32, cycleOffset: 0.42),
         AgentVesselSlot(homePlanet: .venus, beltAngleOffsetRad: 0.52, cycleOffset: 0.58),
         AgentVesselSlot(homePlanet: .mercury, beltAngleOffsetRad: -0.46, cycleOffset: 0.27),
+        AgentVesselSlot(homePlanet: .earth, beltAngleOffsetRad: -0.58, cycleOffset: 0.74),
+        AgentVesselSlot(homePlanet: .mars, beltAngleOffsetRad: 0.49, cycleOffset: 0.16),
+        AgentVesselSlot(homePlanet: .venus, beltAngleOffsetRad: -0.36, cycleOffset: 0.89),
+        AgentVesselSlot(homePlanet: .mercury, beltAngleOffsetRad: 0.44, cycleOffset: 0.63),
     ]
 }
 
@@ -620,6 +624,12 @@ public enum AgentVesselMath {
         case .windsurf: return srgbToLinear(122, 212, 224)
         case .opencode: return srgbToLinear(216, 178, 134)
         case .copilot: return srgbToLinear(164, 186, 232)
+        case .qwen: return srgbToLinear(168, 146, 250)
+        case .kimi: return srgbToLinear(134, 218, 244)
+        case .kilocode: return srgbToLinear(246, 214, 114)
+        case .mimocode: return srgbToLinear(248, 166, 112)
+        case .zcode: return srgbToLinear(142, 226, 152)
+        case .cline: return srgbToLinear(186, 174, 240)
         case .custom: return srgbToLinear(196, 204, 218)
         }
     }
@@ -634,6 +644,12 @@ public enum AgentVesselMath {
         case .windsurf: return "Windsurf"
         case .opencode: return "OpenCode"
         case .copilot: return "Copilot"
+        case .qwen: return "Qwen"
+        case .kimi: return "Kimi"
+        case .kilocode: return "Kilo"
+        case .mimocode: return "MiMo"
+        case .zcode: return "ZCode"
+        case .cline: return "Cline"
         case .custom:
             let first = session.displayName
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -765,7 +781,13 @@ public enum AgentVesselMath {
         case .windsurf: 5
         case .opencode: 6
         case .copilot: 7
-        case .custom: 8
+        case .qwen: 8
+        case .kimi: 9
+        case .kilocode: 10
+        case .mimocode: 11
+        case .zcode: 12
+        case .cline: 13
+        case .custom: 14
         }
     }
 
