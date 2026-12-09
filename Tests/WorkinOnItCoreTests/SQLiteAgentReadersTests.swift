@@ -361,7 +361,7 @@ final class SQLiteAgentReadersTests: XCTestCase {
 
         // Verify Token Voyage 1 token = 1 m ledger credits MiniMax ship
         var ledger = VoyageLedger()
-        XCTAssertTrue(ledger.record(try XCTUnwrap(toolObs.tokenUsage)))
+        XCTAssertTrue(ledger.record(try XCTUnwrap(toolObs.tokenUsage), baselineOnly: false))
         XCTAssertEqual(ledger.ships[AgentToolKind.minimax.rawValue]?.totalTokens, 15_000)
 
         let waitObs = try XCTUnwrap(byID["mm-wait"])
