@@ -35,7 +35,7 @@ enum HeliosHeadlineTexture {
 
         let maxLineWidth = CGFloat(texWidth - 96)
         while fontPx >= 56 {
-            let kern = fontPx * 0.045
+            let kern = fontPx * 0.055
             let font = NSFont.systemFont(ofSize: fontPx, weight: .thin)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,

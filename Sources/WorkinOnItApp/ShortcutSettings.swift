@@ -95,23 +95,26 @@ struct SaverPreferences: Codable, Equatable, Sendable {
     var customExit: SaverShortcut?
     var preferredHeroDisplayID: String?
     var customHeadline: String = ""
+    var showHeadline: Bool = true
 
     var exit: SaverShortcut { customExit ?? start }
 
     var themePreferences: ThemePreferences {
-        ThemePreferences(customHeadline: customHeadline)
+        ThemePreferences(customHeadline: customHeadline, showHeadline: showHeadline)
     }
 
     init(
         start: SaverShortcut = .standard,
         customExit: SaverShortcut? = nil,
         preferredHeroDisplayID: String? = nil,
-        customHeadline: String = ""
+        customHeadline: String = "",
+        showHeadline: Bool = true
     ) {
         self.start = start
         self.customExit = customExit
         self.preferredHeroDisplayID = preferredHeroDisplayID
         self.customHeadline = customHeadline
+        self.showHeadline = showHeadline
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -119,6 +122,7 @@ struct SaverPreferences: Codable, Equatable, Sendable {
         case customExit
         case preferredHeroDisplayID
         case customHeadline
+        case showHeadline
     }
 
     init(from decoder: any Decoder) throws {
@@ -127,6 +131,7 @@ struct SaverPreferences: Codable, Equatable, Sendable {
         self.customExit = try container.decodeIfPresent(SaverShortcut.self, forKey: .customExit)
         self.preferredHeroDisplayID = try container.decodeIfPresent(String.self, forKey: .preferredHeroDisplayID)
         self.customHeadline = try container.decodeIfPresent(String.self, forKey: .customHeadline) ?? ""
+        self.showHeadline = try container.decodeIfPresent(Bool.self, forKey: .showHeadline) ?? true
     }
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
@@ -165,6 +170,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
     private let exitRecord = NSButton(title: "Record…", target: nil, action: nil)
     private let linkExit = NSButton(checkboxWithTitle: "Use start shortcut to exit", target: nil, action: nil)
     private let heroDisplayPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let showHeadlineCheckbox = NSButton(checkboxWithTitle: "Show lock-screen headline", target: nil, action: nil)
     private let headlineField = NSTextField(string: "")
     private let autoUpdates = NSButton(checkboxWithTitle: "Automatically check for updates", target: nil, action: nil)
     private let betaUpdates = NSButton(checkboxWithTitle: "Include Beta test builds", target: nil, action: nil)
@@ -187,7 +193,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         self.apply = apply
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 384),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 414),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -218,6 +224,10 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         heroDisplayPicker.action = #selector(heroDisplayChanged)
         heroDisplayPicker.setAccessibilityLabel("Primary Status Display")
         heroDisplayPicker.widthAnchor.constraint(equalToConstant: 320).isActive = true
+
+        showHeadlineCheckbox.target = self
+        showHeadlineCheckbox.action = #selector(toggleShowHeadline)
+        showHeadlineCheckbox.setAccessibilityLabel("Show lock-screen headline")
 
         headlineField.placeholderString = ThemePreferences.defaultHeadline
         headlineField.stringValue = preferences.customHeadline
@@ -281,6 +291,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         bottomDivider.boxType = .separator
         let stack = NSStackView(views: [
             displayRow,
+            showHeadlineCheckbox,
             headlineRow,
             topDivider,
             grid,
@@ -367,6 +378,12 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         submit(candidate)
     }
 
+    @objc private func toggleShowHeadline() {
+        var candidate = preferences
+        candidate.showHeadline = showHeadlineCheckbox.state == .on
+        submit(candidate)
+    }
+
     @objc private func headlineCommitted() {
         headlineDebounceTask?.cancel()
         commitHeadlineNow()
@@ -440,6 +457,8 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
         startRecord.title = recording == .start ? "Cancel" : "Record…"
         exitRecord.title = recording == .exit ? "Cancel" : "Record…"
         linkExit.state = preferences.customExit == nil ? .on : .off
+        showHeadlineCheckbox.state = preferences.showHeadline ? .on : .off
+        headlineField.isEnabled = preferences.showHeadline
         if headlineField.stringValue != preferences.customHeadline,
            window?.firstResponder !== headlineField.currentEditor() {
             headlineField.stringValue = preferences.customHeadline
@@ -464,7 +483,7 @@ final class SaverSettingsWindow: NSWindowController, NSWindowDelegate {
                 ? "Press a new start shortcut."
                 : "Press a new exit key, such as Esc or a key combination."
         } else {
-            message.stringValue = "Theme styles headline typography automatically; leave blank for default copy."
+            message.stringValue = "Headline uses a subtle translucent style; uncheck to hide completely."
         }
     }
 

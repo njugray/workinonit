@@ -957,7 +957,7 @@ fragment float4 headlineFragment(
 ) {
     float cov = headlineTex.sample(clampSampler, in.uv).a;
     float haloRaw = headlineTex.sample(clampSampler, in.uv, level(2.8f)).a;
-    float ambientShadow = clamp((haloRaw - cov * 0.78) * 0.70, 0.0, 0.62);
+    float ambientShadow = clamp((haloRaw - cov * 0.85) * 0.22, 0.0, 0.14);
 
     if (cov < 0.004 && ambientShadow < 0.004) discard_fragment();
 
@@ -969,18 +969,16 @@ fragment float4 headlineFragment(
     deltaSun.x *= max(u.params.x, 0.1);
     float sunBloomBias = exp(-length(deltaSun) * 2.0);
 
-    // 鎏金日蚀渐变 (Eclipse Gold) in linear extendedLinearSRGB
-    float diag = clamp(gY * 0.78 + (in.uv.x - 0.35) * 0.22 - sunBloomBias * 0.18, 0.0, 1.0);
-    float3 cTop = float3(1.00, 0.79, 0.48);
-    float3 cMid = float3(0.68, 0.39, 0.15);
-    float3 cBot = float3(0.22, 0.13, 0.07);
+    // Muted translucent champagne-silver mist tailored to dark deep-space ambiance
+    float diag = clamp(gY * 0.78 + (in.uv.x - 0.35) * 0.22 - sunBloomBias * 0.16, 0.0, 1.0);
+    float3 cTop = float3(0.36, 0.31, 0.24);
+    float3 cMid = float3(0.24, 0.19, 0.14);
+    float3 cBot = float3(0.13, 0.11, 0.09);
     float3 fillCol = mix(mix(cTop, cMid, smoothstep(0.0, 0.52, diag)), cBot, smoothstep(0.45, 1.0, diag));
+    fillCol *= (1.0 + sunBloomBias * 0.16);
 
-    float edrExtra = max(0.0, u.params.z - 1.0);
-    fillCol *= (1.0 + sunBloomBias * edrExtra * 0.22);
-
-    float fillAlpha = cov * clamp(u.params.y * 0.96, 0.0, 1.0);
-    float3 premulShadow = float3(0.006, 0.008, 0.014) * ambientShadow * (1.0 - fillAlpha);
+    float fillAlpha = cov * clamp(u.params.y, 0.0, 1.0);
+    float3 premulShadow = float3(0.004, 0.005, 0.009) * ambientShadow * (1.0 - fillAlpha);
     float3 premulFill = fillCol * fillAlpha;
     float outA = clamp(fillAlpha + ambientShadow * (1.0 - fillAlpha), 0.0, 1.0);
     return float4(premulShadow + premulFill, outA);

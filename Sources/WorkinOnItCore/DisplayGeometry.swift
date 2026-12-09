@@ -207,13 +207,31 @@ public struct ThemePreferences: Codable, Sendable, Equatable {
     public let defaultHeadline: String
     /// True when the user supplied non-empty custom headline text.
     public let isCustomHeadline: Bool
+    /// Whether the lock-screen headline typography should be rendered.
+    public let showHeadline: Bool
 
-    public static let `default` = ThemePreferences(customHeadline: nil)
+    public static let `default` = ThemePreferences(customHeadline: nil, showHeadline: true)
 
-    public init(customHeadline: String?) {
+    public init(customHeadline: String?, showHeadline: Bool = true) {
         let trimmed = customHeadline?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.defaultHeadline = Self.defaultHeadline
         self.isCustomHeadline = !trimmed.isEmpty
         self.headlineText = trimmed.isEmpty ? Self.defaultHeadline : trimmed
+        self.showHeadline = showHeadline
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case headlineText
+        case defaultHeadline
+        case isCustomHeadline
+        case showHeadline
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.defaultHeadline = try container.decodeIfPresent(String.self, forKey: .defaultHeadline) ?? Self.defaultHeadline
+        self.headlineText = try container.decodeIfPresent(String.self, forKey: .headlineText) ?? Self.defaultHeadline
+        self.isCustomHeadline = try container.decodeIfPresent(Bool.self, forKey: .isCustomHeadline) ?? false
+        self.showHeadline = try container.decodeIfPresent(Bool.self, forKey: .showHeadline) ?? true
     }
 }

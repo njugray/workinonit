@@ -308,6 +308,7 @@ final class HeliosMetalEngine {
     private var fallbackWhiteTexture: MTLTexture?
     private var fallbackNormalTexture: MTLTexture?
     private var currentHeadlineText: String = ThemePreferences.defaultHeadline
+    private var showHeadline: Bool = true
     private var headlineAtlas: HeliosHeadlineAtlas?
 
     // Shared Dynamic Simulation State
@@ -364,8 +365,9 @@ final class HeliosMetalEngine {
     }
 
     func updatePreferences(_ preferences: ThemePreferences) {
+        showHeadline = preferences.showHeadline
         let nextHeadline = preferences.headlineText
-        guard nextHeadline != currentHeadlineText || headlineAtlas == nil else { return }
+        guard showHeadline, nextHeadline != currentHeadlineText || headlineAtlas == nil else { return }
         currentHeadlineText = nextHeadline
         headlineAtlas = HeliosHeadlineTexture.build(
             device: device,
@@ -888,17 +890,18 @@ final class HeliosMetalEngine {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
             if screen.isHeroDisplay,
+               showHeadline,
                let hPSO = headlinePSO,
                let atlas = headlineAtlas,
                boundsSize.width > 16,
                boundsSize.height > 16 {
                 let viewW = Float(boundsSize.width)
                 let viewH = Float(boundsSize.height)
-                let leftPt: Float = 38.0
-                let topPt: Float = 26.0
-                var quadH = min(max(viewH * 0.125, 58.0), 116.0)
+                let leftPt: Float = 34.0
+                let topPt: Float = 24.0
+                var quadH = min(max(viewH * 0.098, 48.0), 88.0)
                 var quadW = quadH * atlas.aspect
-                let maxW = viewW * 0.74
+                let maxW = viewW * 0.62
                 if quadW > maxW {
                     let shrink = maxW / max(quadW, 1.0)
                     quadW = maxW
@@ -926,7 +929,7 @@ final class HeliosMetalEngine {
                 var hUni = HeadlineUniforms(
                     rectNDC: SIMD4<Float>(x0, yBot, x1, yTop),
                     sunUvAndGlyphV: SIMD4<Float>(sunU, sunV, atlas.glyphMinV, atlas.glyphMaxV),
-                    params: SIMD4<Float>(viewW / max(viewH, 1.0), 0.94, min(max(edrHeadroom, 1.0), 1.42), 0)
+                    params: SIMD4<Float>(viewW / max(viewH, 1.0), 0.38, min(max(edrHeadroom, 1.0), 1.42), 0)
                 )
                 enc.setRenderPipelineState(hPSO)
                 enc.setVertexBytes(&hUni, length: MemoryLayout<HeadlineUniforms>.stride, index: 1)

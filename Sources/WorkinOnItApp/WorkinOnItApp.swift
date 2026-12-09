@@ -265,7 +265,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             hotKey = registerStartShortcut(candidate.start)
         }
         let heroChanged = candidate.preferredHeroDisplayID != preferences.preferredHeroDisplayID
-        let headlineChanged = candidate.customHeadline != preferences.customHeadline
+        let themeChanged = candidate.themePreferences != preferences.themePreferences
         preferences = candidate
         preferences.save()
         updateMenu()
@@ -274,7 +274,8 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             if isShowing {
                 showCovers(on: NSScreen.screens)
             }
-        } else if headlineChanged {
+        }
+        if themeChanged {
             renderer.updatePreferences(preferences.themePreferences)
             previewWindow?.handlePreferencesChanged()
         }

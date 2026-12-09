@@ -78,16 +78,35 @@ final class DisplayTopologyTests: XCTestCase {
         XCTAssertFalse(fallback.items[1].isHeroDisplay)
     }
 
-    func testThemePreferencesDefaultAndCustomHeadline() {
+    func testThemePreferencesDefaultAndCustomHeadline() throws {
         XCTAssertEqual(ThemePreferences.default.headlineText, ThemePreferences.defaultHeadline)
         XCTAssertFalse(ThemePreferences.default.isCustomHeadline)
+        XCTAssertTrue(ThemePreferences.default.showHeadline)
 
         let whitespace = ThemePreferences(customHeadline: "   \n  ")
         XCTAssertEqual(whitespace.headlineText, ThemePreferences.defaultHeadline)
         XCTAssertFalse(whitespace.isCustomHeadline)
+        XCTAssertTrue(whitespace.showHeadline)
 
         let custom = ThemePreferences(customHeadline: "  AI 正在跑代码  ")
         XCTAssertEqual(custom.headlineText, "AI 正在跑代码")
         XCTAssertTrue(custom.isCustomHeadline)
+        XCTAssertTrue(custom.showHeadline)
+
+        let hidden = ThemePreferences(customHeadline: "Hidden", showHeadline: false)
+        XCTAssertEqual(hidden.headlineText, "Hidden")
+        XCTAssertFalse(hidden.showHeadline)
+
+        let legacyJSON = """
+        {
+          "headlineText": "Custom Legacy Copy",
+          "defaultHeadline": "My agents are still workin’ on it.",
+          "isCustomHeadline": true
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(ThemePreferences.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decodedLegacy.headlineText, "Custom Legacy Copy")
+        XCTAssertTrue(decodedLegacy.isCustomHeadline)
+        XCTAssertTrue(decodedLegacy.showHeadline)
     }
 }
