@@ -281,7 +281,7 @@
 | **Qoder CLI / CN** (`qodercli`, `qoderclicn`) | `~/.qoder/projects/<slug>/<sid>.jsonl` 与 `~/.qoder-cn/projects/<slug>/<sid>.jsonl` | 国际/中国版路径差一个连字符 `-cn`；Claude JSONL 兼容；Desktop 导入历史写同目录须防误判活跃；第一方模型 Token 默认全 `0`（仅 BYOK 或非公开 `QODERCN_EXPOSE_TOKEN_USAGE=1` 有值），CN `input_tokens` 含 `cache_read` |
 | **CodeBuddy** (`codebuddy`) | `${CODEBUDDY_CONFIG_DIR:-~/.codebuddy}/projects/<cwd>/<sid>.jsonl` | Responses 风格实时 JSONL；必须过滤大量宿主注入 `user` 行（`providerData.skipRun/isMeta/isSubAgent`）；**94% usage 在 `function_call` 行**；npm 版进程名为 `node` |
 | **Z.ai ZCode** (`zcode`) | `${ZCODE_SESSION_DB_PATH:-~/.zcode/cli/db/db.sqlite}`（WAL） | `OpenCode` 亲缘表（`session`/`message`/`part`）+ 额外 `model_usage`/`turn_usage`（注意扣减 inclusive cache/reasoning）+ **原生 `session_runtime_presence` 活体 PID 表** |
-| **MiniMax Code** (`mcode`) | `${MINIMAX_DATA_DIR:-~/.minimax}/v2/{sqlite/runtime-state.sqlite, sessions/YYYY/MM/DD/*/messages.jsonl}` | 与桌面端共享，靠 PID JSON `owner` 区分；SQLite 有 `turn_ingress` / `session_locks` / **`questionnaire_requests`**；权威含 cache Token 在 Pi 格式 `messages.jsonl`（SQLite usage `model` 常空） |
+| **MiniMax Code** (`mcode`) | `${MINIMAX_DATA_DIR:-${MAVIS_DATA_DIR:-~/.minimax}}/v2/sqlite/runtime-state.sqlite`（WAL，兼容旧版 `v2/chats/local-runtime.sqlite` 与 `~/.mavis`） | **已接入 (`MiniMaxSQLiteReader`)**：与桌面端共享 V2 WAL 库；`local_runtime_session_locks.owner_id` (`<kind>:<pid>:<inst>.<op>`) 直接解析活体 PID 并按 `owner_kind` 区分 `cli`/`desktop`；`local_runtime_sessions`（支持 V2 列式 + 旧版 `record_json` 回退）+ `local_runtime_turn_ingress`（含 `compaction`）+ **`questionnaire_requests(status='pending')`** + `local_runtime_turn_diff_journal` 活跃工具 + `local_runtime_token_usage` 含 `cache_read_tokens`/`cache_write_tokens`/`reasoning_tokens` 全量计费 |
 | **Xiaomi MiMo Code** (`mimo`) | `${MIMOCODE_HOME:-~/.local/share/mimocode}/mimocode.db`（WAL，或 `MIMOCODE_DB`） | OpenCode 二次开发，核心表与 `tokens` 完全兼容，新增 `part(type="elicitation")`（无 `action` 即等待输入）与 `type="retry"`，原生 `mimo` 二进制 |
 | **Augment Auggie** (`auggie`) | 1.x 闭源基于 `pi` 重写 JSONL（疑似 `~/.augment/sessions/`）+ `$TMPDIR/augment-log.txt`；0.x 为 `~/.augment/sessions/*.json` | 刚迁至 1.x，闭源精确路径/字段需 macOS 实机跑一次确认 |
 | **Atlassian Rovo Dev** (`acli rovodev`) | `~/.rovodev/sessions/<uuid>/{session_context.json, metadata.json}` + `logs/rovodev.log` | 整文件覆写 Pydantic JSON，含完整 `cache_read_tokens`/`cache_write_tokens`；存在流式静默窗与 0 字节文件防错；进程 `atlassian_cli_rovodev` |
@@ -302,11 +302,13 @@
 - **Wave 0（已完成规划并优先推进：基线修复 + 多客户端覆盖）**
   - **Claude Code / Agent Teams**：修复 `assistant.isApiErrorMessage` 漏判，放开 `subagents/agent-*.jsonl`（`(sessionId, agentId)` 隔离 + Warmup 过滤 + `maxDepth: 6`），支持 `~/.claude/teams/*/{config,inboxes/team-lead}.json`。
   - **Google Antigravity**：覆盖 `antigravity-cli` / `antigravity` (Desktop 2.0) / `antigravity-ide` 三根目录 + 只读 SQLite WAL (`conversations/*.db` `steps`) + 修复 `ERROR_MESSAGE`/`SYSTEM_MESSAGE`/`GENERIC`/`WAITING`/`CANCELED`/`CHECKPOINT` + 进程补 `language_server`。
-- **Wave 1（已完成规划并优先推进：11 个 S/A/B 级头部高频 Agent 一次性接入）**
+- **Wave 1（已落地：11 个 S/A/B 级头部高频 Agent 一次性接入）**
   - **5 个 JSONL 解析器**：`GitHub Copilot CLI`、`Google Gemini CLI`、`Qwen Code`、`Moonshot Kimi Code`（兼容新旧路径）、`Cursor CLI`。
   - **1 个只读 SQLite WAL 引擎 + 6 个 SQLite/Service 工具**：
     - `OpenCode 2` + `OpenCode v1`（`opencode.db` 自动分流 + `service.json` 本地回环安全轮询）
     - `Kilo Code CLI`、`Xiaomi MiMo Code`、`Z.ai ZCode`（复用 `OpenCodeFamilySQLiteReader`）
     - `Cline CLI`（一库通吃 CLI v3 + VS Code v4）
-- **Wave 2（下阶段高 ROI 扩展）**：`Pi` / `OMP` / `MiniMax Code`（Pi 家族）、`xAI Grok Build`、`Meta Muse Code`、`Block Goose`、`Tencent CodeBuddy CLI`、`AWS Kiro CLI (V3)`、`Factory Droid`、`Qoder CLI / 中国版`（Claude 家族）、`ByteDance TRAE CLI 2.0`（Codex 家族）。
+- **Wave 2（推进中：高 ROI 扩展）**
+  - **已优先落地**：**MiniMax Code (`mcode`)**（只读 V2 WAL `runtime-state.sqlite`：会话状态 + `local_runtime_session_locks` PID 验活与 CLI/Desktop 识别 + `questionnaire_requests` 等待态 + `local_runtime_turn_ingress` 压缩态 + `local_runtime_turn_diff_journal` 活跃工具 + `local_runtime_token_usage` 含缓存全量 Token 航程）。
+  - **待接入**：`Pi` / `OMP`、`xAI Grok Build`、`Meta Muse Code`、`Block Goose`、`Tencent CodeBuddy CLI`、`AWS Kiro CLI (V3)`、`Factory Droid`、`Qoder CLI / 中国版`（Claude 家族）、`ByteDance TRAE CLI 2.0`（Codex 家族）。
 - **Wave 3（按需扩展 / 需额外依赖或实机抓包）**：`OpenClaw`、`DeepSeek Harness`（`libzstd`）、`Cognition Devin`（实机抓样）、`Nous Hermes`、`OpenClaude`、`DeepSeek Reasonix`、`Charm Crush`、`Continue CLI`、`Ante`、`Jcode`、`Prime Agent`、`Autohand Code`、`Command Code`。

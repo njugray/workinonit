@@ -106,6 +106,7 @@ actor PassiveAgentMonitor {
         let mimoDB: URL
         let zcodeDB: URL
         let clineDB: URL
+        let minimaxDBs: [URL]
 
         static func defaultRoots(environment: [String: String] = ProcessInfo.processInfo.environment) -> MonitoredRoots {
             let home = FileManager.default.homeDirectoryForCurrentUser
@@ -204,6 +205,41 @@ actor PassiveAgentMonitor {
                 clineDB = home.appendingPathComponent(".cline/data/db/sessions.db")
             }
 
+            let minimaxPrimaryBase: URL
+            let hasExplicitMiniMaxDir: Bool
+            if let explicit = envURL("MINIMAX_DATA_DIR", env: environment) ?? envURL("MAVIS_DATA_DIR", env: environment) {
+                minimaxPrimaryBase = explicit
+                hasExplicitMiniMaxDir = true
+            } else if let profile = nonEmpty("MINIMAX_PROFILE", env: environment),
+                      profile.lowercased() != "default" {
+                minimaxPrimaryBase = home.appendingPathComponent(".minimax-\(profile)", isDirectory: true)
+                hasExplicitMiniMaxDir = false
+            } else {
+                minimaxPrimaryBase = home.appendingPathComponent(".minimax", isDirectory: true)
+                hasExplicitMiniMaxDir = false
+            }
+
+            var minimaxCandidateBases: [URL] = [minimaxPrimaryBase]
+            if !hasExplicitMiniMaxDir {
+                let legacyMavisBase = home.appendingPathComponent(".mavis", isDirectory: true)
+                if legacyMavisBase.resolvingSymlinksInPath().standardizedFileURL.path
+                    != minimaxPrimaryBase.resolvingSymlinksInPath().standardizedFileURL.path {
+                    minimaxCandidateBases.append(legacyMavisBase)
+                }
+            }
+
+            var minimaxDBs: [URL] = []
+            var seenMiniMaxPaths: Set<String> = []
+            for base in minimaxCandidateBases {
+                for rel in ["v2/sqlite/runtime-state.sqlite", "v2/chats/local-runtime.sqlite"] {
+                    let candidate = base.appendingPathComponent(rel)
+                    let key = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+                    if seenMiniMaxPaths.insert(key).inserted {
+                        minimaxDBs.append(candidate)
+                    }
+                }
+            }
+
             return MonitoredRoots(
                 claudeProjects: claudeBase.appendingPathComponent("projects", isDirectory: true),
                 claudeTeams: claudeBase.appendingPathComponent("teams", isDirectory: true),
@@ -221,7 +257,8 @@ actor PassiveAgentMonitor {
                 kiloDB: kiloDB,
                 mimoDB: mimoDB,
                 zcodeDB: zcodeDB,
-                clineDB: clineDB
+                clineDB: clineDB,
+                minimaxDBs: minimaxDBs
             )
         }
 
@@ -435,6 +472,9 @@ actor PassiveAgentMonitor {
         watchDBDir(roots.mimoDB, marksTool: .mimocode)
         watchDBDir(roots.zcodeDB, marksTool: .zcode)
         watchDBDir(roots.clineDB, marksTool: .cline)
+        for minimaxDB in roots.minimaxDBs {
+            watchDBDir(minimaxDB, marksTool: .minimax)
+        }
 
         let sortedTools = configuredTools.sorted { $0.rawValue < $1.rawValue }
         let items = sortedTools.map { tool in
@@ -853,6 +893,28 @@ actor PassiveAgentMonitor {
             }
         }
 
+        // 4. MiniMax Code SQLite (mcode CLI + Desktop shared v2/sqlite/runtime-state.sqlite)
+        var polledMiniMaxPaths: Set<String> = []
+        for rawMiniMaxDB in roots.minimaxDBs {
+            let minimaxURL = rawMiniMaxDB.resolvingSymlinksInPath().standardizedFileURL
+            guard polledMiniMaxPaths.insert(minimaxURL.path).inserted,
+                  fm.fileExists(atPath: minimaxURL.path)
+            else { continue }
+            let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: minimaxURL)
+            if force || mod != lastObservedDBModTime[minimaxURL] {
+                if let mod { lastObservedDBModTime[minimaxURL] = mod }
+                let observations = MiniMaxSQLiteReader.readObservations(
+                    dbURL: minimaxURL,
+                    since: cutoff,
+                    now: now,
+                    pidAlive: { ProcessLivenessWatchdog.isProcessAlive($0) }
+                )
+                for obs in observations where ingestSQLiteObservation(obs, baselineOnly: baselineOnly) {
+                    changed = true
+                }
+            }
+        }
+
         return changed
     }
 
@@ -898,6 +960,15 @@ actor PassiveAgentMonitor {
     private func ingestSQLiteObservation(_ obs: SQLiteSessionObservation, baselineOnly: Bool = false) -> Bool {
         if let pid = obs.ownerPID, pid > 0 {
             sqlitePIDOwners[obs.event.key] = pid
+        } else if obs.event.hasLiveProcessHandle == false {
+            sqlitePIDOwners.removeValue(forKey: obs.event.key)
+        } else {
+            switch obs.event.kind {
+            case .turnCompleted, .turnFailed, .sessionEnded:
+                sqlitePIDOwners.removeValue(forKey: obs.event.key)
+            default:
+                break
+            }
         }
         var changed = false
         if let tokenSample = obs.tokenUsage, recordTokenUsage(tokenSample, baselineOnly: baselineOnly) {

@@ -657,6 +657,7 @@ public enum AgentVesselMath {
         case .mimocode: return srgbToLinear(248, 166, 112)
         case .zcode: return srgbToLinear(142, 226, 152)
         case .cline: return srgbToLinear(186, 174, 240)
+        case .minimax: return srgbToLinear(244, 116, 156)
         case .custom: return srgbToLinear(196, 204, 218)
         }
     }
@@ -677,6 +678,7 @@ public enum AgentVesselMath {
         case .mimocode: return "MiMo"
         case .zcode: return "ZCode"
         case .cline: return "Cline"
+        case .minimax: return "MiniMax"
         case .custom:
             let raw = displayName ?? tool.defaultDisplayName
             let first = raw
@@ -819,7 +821,8 @@ public enum AgentVesselMath {
         case .mimocode: 11
         case .zcode: 12
         case .cline: 13
-        case .custom: 14
+        case .minimax: 14
+        case .custom: 15
         }
     }
 

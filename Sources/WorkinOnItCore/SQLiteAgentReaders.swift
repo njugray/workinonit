@@ -669,6 +669,409 @@ public enum ClineSQLiteReader {
     }
 }
 
+// MARK: - MiniMax Code SQLite Reader (~/.minimax/v2/sqlite/runtime-state.sqlite)
+
+public enum MiniMaxSQLiteReader {
+    private struct SessionLockInfo {
+        let ownerID: String
+        let ownerKind: String
+        let pid: Int32?
+        let expiresAtMs: Int64
+    }
+
+    private struct TurnIngressInfo {
+        let turnID: String
+        let status: String
+        let busyReason: String
+        let acceptedAtMs: Int64
+        let completedAtMs: Int64?
+    }
+
+    private struct PendingQuestionnaireInfo {
+        let requestID: String
+        let createdAtMs: Int64
+    }
+
+    private struct ActiveToolInfo {
+        let toolName: String
+        let status: String
+        let createdAtMs: Int64
+    }
+
+    private static let deletionOwnerKinds: Set<String> = [
+        "session-deletion",
+        "turn-deleting",
+        "compaction-deleting",
+        "maintenance-deleting",
+    ]
+
+    public static func readObservations(
+        dbURL: URL,
+        since cutoff: Date,
+        now: Date,
+        pidAlive: (Int32) -> Bool = { _ in true }
+    ) -> [SQLiteSessionObservation] {
+        guard let db = ReadOnlySQLiteDatabase(path: dbURL.path),
+              db.tableExists("local_runtime_sessions")
+        else { return [] }
+
+        let cols = db.columnNames(of: "local_runtime_sessions")
+        guard cols.contains("session_id"), cols.contains("updated_at_ms") else { return [] }
+
+        var selectCols = ["session_id", "updated_at_ms"]
+        for opt in [
+            "record_json", "status", "archived", "visibility", "session_kind",
+            "workspace_dir", "project_workspace_dir", "error_message",
+        ] {
+            if cols.contains(opt) { selectCols.append(opt) }
+        }
+
+        let cutoffMs = Int64(cutoff.timeIntervalSince1970 * 1000.0)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let sql = """
+        SELECT \(selectCols.joined(separator: ", "))
+        FROM local_runtime_sessions
+        WHERE updated_at_ms >= ?
+        ORDER BY updated_at_ms DESC
+        LIMIT 24;
+        """
+        let sessionRows = db.query(sql, bindings: [.integer(cutoffMs)])
+        guard !sessionRows.isEmpty else { return [] }
+
+        let locksBySession = querySessionLocks(db: db)
+        let latestIngressBySession = queryLatestTurnIngress(db: db)
+        let pendingQuestionnaires = queryPendingQuestionnaires(db: db)
+        let activeToolsBySession = queryActiveTools(db: db)
+        let tokenTotalsBySession = queryTokenUsageTotals(db: db)
+
+        let fallbackMod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: dbURL) ?? now
+        var observations: [SQLiteSessionObservation] = []
+
+        for row in sessionRows {
+            guard let sid = row.string("session_id"), !sid.isEmpty else { continue }
+            let recordObj = parseJSONObject(row.string("record_json"))
+
+            let archived = (row.int64("archived") ?? 0) != 0
+                || (recordObj?["archived"] as? Bool == true)
+            if archived { continue }
+
+            let visibility = (row.string("visibility") ?? (recordObj?["visibility"] as? String) ?? "visible").lowercased()
+            if visibility == "hidden" { continue }
+
+            let sessionKind = (row.string("session_kind") ?? (recordObj?["sessionKind"] as? String) ?? "conversation").lowercased()
+            if sessionKind == "peek" || sessionKind == "cron" { continue }
+
+            let rawStatus = (row.string("status") ?? (recordObj?["status"] as? String) ?? "idle").lowercased()
+            let workspaceDir = nonEmptyString(row.string("workspace_dir"))
+                ?? nonEmptyString(row.string("project_workspace_dir"))
+                ?? nonEmptyString(recordObj?["workspaceDir"] as? String)
+
+            let updatedMs = row.int64("updated_at_ms") ?? 0
+            let sessionUpdatedAt = PassiveLogParsers.parseEpochTimestamp(updatedMs) ?? fallbackMod
+
+            let lock = locksBySession[sid]
+            let surface = resolveSurface(ownerKind: lock?.ownerKind)
+            let ownerPID = lock?.pid
+            let hasLiveHandle: Bool?
+            if let lock {
+                if let pid = lock.pid {
+                    hasLiveHandle = pidAlive(pid)
+                } else if lock.expiresAtMs > 0 {
+                    hasLiveHandle = lock.expiresAtMs > nowMs
+                } else {
+                    hasLiveHandle = nil
+                }
+            } else {
+                hasLiveHandle = nil
+            }
+
+            let ingress = latestIngressBySession[sid]
+            let pendingQ = pendingQuestionnaires[sid]
+            let activeTool = activeToolsBySession[sid]
+
+            let resolvedKind: RawEventKind
+            let sig: String
+            var effectiveTimestamp = sessionUpdatedAt
+
+            if let pendingQ {
+                if hasLiveHandle == false {
+                    continue
+                }
+                if let qTime = PassiveLogParsers.parseEpochTimestamp(pendingQ.createdAtMs), qTime > effectiveTimestamp {
+                    effectiveTimestamp = qTime
+                }
+                resolvedKind = .waitingInput
+                sig = "mcode:wait:\(pendingQ.requestID)"
+            } else if let ingress, ingress.status == "accepted",
+                      ingress.busyReason.contains("compact") {
+                if hasLiveHandle == false {
+                    continue
+                }
+                if let iTime = PassiveLogParsers.parseEpochTimestamp(ingress.acceptedAtMs), iTime > effectiveTimestamp {
+                    effectiveTimestamp = iTime
+                }
+                resolvedKind = .compacting
+                sig = "mcode:compact:\(ingress.turnID)"
+            } else if rawStatus == "started" || ingress?.status == "accepted" {
+                if hasLiveHandle == false {
+                    continue
+                }
+                if let activeTool {
+                    if let tTime = PassiveLogParsers.parseEpochTimestamp(activeTool.createdAtMs), tTime > effectiveTimestamp {
+                        effectiveTimestamp = tTime
+                    }
+                    let category = PassiveLogParsers.classifyToolName(activeTool.toolName)
+                    resolvedKind = .toolStarted(category)
+                    sig = "mcode:tool:\(activeTool.toolName):\(activeTool.status):\(activeTool.createdAtMs)"
+                } else {
+                    if let iTime = ingress.flatMap({ PassiveLogParsers.parseEpochTimestamp($0.acceptedAtMs) }),
+                       iTime > effectiveTimestamp {
+                        effectiveTimestamp = iTime
+                    }
+                    resolvedKind = .turnStarted
+                    sig = "mcode:run:\(ingress?.turnID ?? "none"):\(updatedMs)"
+                }
+            } else if rawStatus == "error" || ingress?.status == "failed" {
+                resolvedKind = .turnFailed(.failed)
+                sig = "mcode:err:\(ingress?.turnID ?? "none"):\(updatedMs)"
+            } else if rawStatus == "aborted" || rawStatus == "interrupted" || ingress?.status == "aborted" {
+                resolvedKind = .turnFailed(.interrupted)
+                sig = "mcode:abort:\(ingress?.turnID ?? "none"):\(updatedMs)"
+            } else if rawStatus == "finished" || ingress?.status == "completed" {
+                resolvedKind = .turnCompleted
+                sig = "mcode:done:\(ingress?.turnID ?? "none"):\(updatedMs)"
+            } else {
+                resolvedKind = .sessionStarted
+                sig = "mcode:idle:\(rawStatus):\(updatedMs)"
+            }
+
+            let totalTokens = tokenTotalsBySession[sid] ?? 0
+            let tokenUsage: TokenUsageSample? = totalTokens > 0
+                ? TokenUsageSample(
+                    tool: .minimax,
+                    scopeKey: "minimax:db:\(sid)",
+                    observedTotalTokens: totalTokens,
+                    timestamp: effectiveTimestamp
+                )
+                : nil
+
+            let event = RawAgentEvent(
+                key: CanonicalSessionKey(tool: .minimax, nativeSessionID: sid),
+                surface: surface,
+                kind: resolvedKind,
+                projectPath: workspaceDir,
+                timestamp: effectiveTimestamp,
+                signalOrigin: .passive,
+                hasLiveProcessHandle: hasLiveHandle
+            )
+            observations.append(SQLiteSessionObservation(
+                event: event,
+                signature: "\(sig):live:\(hasLiveHandle.map(String.init) ?? "nil")",
+                ownerPID: hasLiveHandle == true ? ownerPID : nil,
+                tokenUsage: tokenUsage
+            ))
+        }
+
+        return observations
+    }
+
+    /// Parses PID from MiniMax runtime owner IDs formatted as `<kind>:<pid>:<instanceId>.<opId>`.
+    public static func parseOwnerPID(from ownerID: String) -> Int32? {
+        let parts = ownerID.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+        guard parts.count >= 2, let raw = Int32(parts[1]), raw > 0 else {
+            return nil
+        }
+        return raw
+    }
+
+    private static func querySessionLocks(db: ReadOnlySQLiteDatabase) -> [String: SessionLockInfo] {
+        guard db.tableExists("local_runtime_session_locks") else { return [:] }
+        let cols = db.columnNames(of: "local_runtime_session_locks")
+        guard cols.contains("session_id"), cols.contains("owner_id"), cols.contains("owner_kind") else { return [:] }
+        let expCol = cols.contains("expires_at_ms") ? "expires_at_ms" : "0 AS expires_at_ms"
+        let rows = db.query("SELECT session_id, owner_id, owner_kind, \(expCol) FROM local_runtime_session_locks;")
+        var result: [String: SessionLockInfo] = [:]
+        for row in rows {
+            guard let sid = row.string("session_id"), !sid.isEmpty,
+                  let ownerID = row.string("owner_id"),
+                  let ownerKind = row.string("owner_kind")
+            else { continue }
+            if deletionOwnerKinds.contains(ownerKind.lowercased()) {
+                continue
+            }
+            result[sid] = SessionLockInfo(
+                ownerID: ownerID,
+                ownerKind: ownerKind,
+                pid: parseOwnerPID(from: ownerID),
+                expiresAtMs: row.int64("expires_at_ms") ?? 0
+            )
+        }
+        return result
+    }
+
+    private static func queryLatestTurnIngress(db: ReadOnlySQLiteDatabase) -> [String: TurnIngressInfo] {
+        guard db.tableExists("local_runtime_turn_ingress") else { return [:] }
+        let cols = db.columnNames(of: "local_runtime_turn_ingress")
+        guard cols.contains("session_id"), cols.contains("turn_id"), cols.contains("status") else { return [:] }
+        let sourceCol = cols.contains("source") ? "source" : "'' AS source"
+        let acceptedCol = cols.contains("accepted_at_ms") ? "accepted_at_ms" : "0 AS accepted_at_ms"
+        let completedCol = cols.contains("completed_at_ms") ? "completed_at_ms" : "NULL AS completed_at_ms"
+        let orderCol = cols.contains("accepted_at_ms") ? "accepted_at_ms DESC, rowid DESC" : "rowid DESC"
+        let rows = db.query("""
+        SELECT session_id, turn_id, status, \(sourceCol), \(acceptedCol), \(completedCol)
+        FROM local_runtime_turn_ingress
+        ORDER BY \(orderCol)
+        LIMIT 128;
+        """)
+        var result: [String: TurnIngressInfo] = [:]
+        for row in rows {
+            guard let sid = row.string("session_id"), !sid.isEmpty,
+                  result[sid] == nil,
+                  let turnID = row.string("turn_id"),
+                  let status = row.string("status")
+            else { continue }
+            result[sid] = TurnIngressInfo(
+                turnID: turnID,
+                status: status.lowercased(),
+                busyReason: (row.string("source") ?? "").lowercased(),
+                acceptedAtMs: row.int64("accepted_at_ms") ?? 0,
+                completedAtMs: row.int64("completed_at_ms")
+            )
+        }
+        return result
+    }
+
+    private static func queryPendingQuestionnaires(db: ReadOnlySQLiteDatabase) -> [String: PendingQuestionnaireInfo] {
+        guard db.tableExists("questionnaire_requests") else { return [:] }
+        let cols = db.columnNames(of: "questionnaire_requests")
+        guard cols.contains("session_id"), cols.contains("request_id"), cols.contains("status") else { return [:] }
+        let createdCol = cols.contains("created_at") ? "created_at" : "0 AS created_at"
+        let orderCol = cols.contains("created_at") ? "created_at DESC, rowid DESC" : "rowid DESC"
+        let rows = db.query("""
+        SELECT session_id, request_id, \(createdCol)
+        FROM questionnaire_requests
+        WHERE status = 'pending'
+        ORDER BY \(orderCol)
+        LIMIT 64;
+        """)
+        var result: [String: PendingQuestionnaireInfo] = [:]
+        for row in rows {
+            guard let sid = row.string("session_id"), !sid.isEmpty,
+                  result[sid] == nil,
+                  let reqID = row.string("request_id"), !reqID.isEmpty
+            else { continue }
+            result[sid] = PendingQuestionnaireInfo(
+                requestID: reqID,
+                createdAtMs: row.int64("created_at") ?? 0
+            )
+        }
+        return result
+    }
+
+    private static func queryActiveTools(db: ReadOnlySQLiteDatabase) -> [String: ActiveToolInfo] {
+        guard db.tableExists("local_runtime_turn_diff_journal") else { return [:] }
+        let cols = db.columnNames(of: "local_runtime_turn_diff_journal")
+        guard cols.contains("session_id"), cols.contains("tool_name") else { return [:] }
+        let statusCol = cols.contains("tool_status") ? "tool_status" : "'' AS tool_status"
+        let createdCol = cols.contains("created_at_ms") ? "created_at_ms" : "0 AS created_at_ms"
+        let completedCol = cols.contains("completed_at_ms") ? "completed_at_ms" : "NULL AS completed_at_ms"
+        let orderCol = cols.contains("created_at_ms") ? "created_at_ms DESC, rowid DESC" : "rowid DESC"
+        let rows = db.query("""
+        SELECT session_id, tool_name, \(statusCol), \(createdCol), \(completedCol)
+        FROM local_runtime_turn_diff_journal
+        WHERE tool_name IS NOT NULL AND tool_name <> ''
+        ORDER BY \(orderCol)
+        LIMIT 64;
+        """)
+        var seenSessions: Set<String> = []
+        var result: [String: ActiveToolInfo] = [:]
+        for row in rows {
+            guard let sid = row.string("session_id"), !sid.isEmpty,
+                  seenSessions.insert(sid).inserted,
+                  let toolName = nonEmptyString(row.string("tool_name"))
+            else { continue }
+            let toolStatus = (row.string("tool_status") ?? "").lowercased()
+            let completedAt = row.int64("completed_at_ms")
+            let isRunning = toolStatus == "running"
+                || toolStatus == "pending"
+                || toolStatus == "started"
+                || toolStatus == "in_progress"
+                || (toolStatus.isEmpty && completedAt == nil)
+            if isRunning {
+                result[sid] = ActiveToolInfo(
+                    toolName: toolName,
+                    status: toolStatus.isEmpty ? "running" : toolStatus,
+                    createdAtMs: row.int64("created_at_ms") ?? 0
+                )
+            }
+        }
+        return result
+    }
+
+    private static func queryTokenUsageTotals(db: ReadOnlySQLiteDatabase) -> [String: UInt64] {
+        guard db.tableExists("local_runtime_token_usage") else { return [:] }
+        let cols = db.columnNames(of: "local_runtime_token_usage")
+        guard cols.contains("session_id") else { return [:] }
+
+        let tokenCols = [
+            "input_tokens",
+            "output_tokens",
+            "reasoning_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        ].filter { cols.contains($0) }
+        guard !tokenCols.isEmpty else { return [:] }
+
+        let sums = tokenCols.map { "COALESCE(SUM(CASE WHEN \($0) > 0 THEN \($0) ELSE 0 END), 0) AS \($0)" }
+        let sql = """
+        SELECT session_id, \(sums.joined(separator: ", "))
+        FROM local_runtime_token_usage
+        GROUP BY session_id;
+        """
+        let rows = db.query(sql)
+        var totals: [String: UInt64] = [:]
+        for row in rows {
+            guard let sid = row.string("session_id"), !sid.isEmpty else { continue }
+            var total: UInt64 = 0
+            for col in tokenCols {
+                if let val = row.int64(col), val > 0 {
+                    total = total &+ UInt64(val)
+                }
+            }
+            if total > 0 {
+                totals[sid] = total
+            }
+        }
+        return totals
+    }
+
+    private static func resolveSurface(ownerKind: String?) -> AgentSurface {
+        let lower = (ownerKind ?? "").lowercased()
+        if lower.contains("desktop") || lower.contains("electron") || lower.contains("app") {
+            return .desktop
+        }
+        if lower.contains("ide") || lower.contains("vscode") || lower.contains("jetbrains") {
+            return .ide
+        }
+        return .cli
+    }
+
+    private static func parseJSONObject(_ raw: String?) -> [String: Any]? {
+        guard let raw, !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return obj
+    }
+
+    private static func nonEmptyString(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
 // MARK: - OpenCode 2 Local Loopback Service Parser (~/.local/state/opencode/service.json)
 
 public struct OpenCodeServiceConfig: Sendable, Equatable {

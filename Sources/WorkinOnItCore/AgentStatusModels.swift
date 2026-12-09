@@ -158,6 +158,7 @@ public enum AgentToolKind: String, Codable, Sendable, Equatable, Hashable, CaseI
     case mimocode
     case zcode
     case cline
+    case minimax
     case custom
 
     public var defaultDisplayName: String {
@@ -176,6 +177,7 @@ public enum AgentToolKind: String, Codable, Sendable, Equatable, Hashable, CaseI
         case .mimocode: "MiMo Code"
         case .zcode: "ZCode"
         case .cline: "Cline"
+        case .minimax: "MiniMax Code"
         case .custom: "Agent"
         }
     }

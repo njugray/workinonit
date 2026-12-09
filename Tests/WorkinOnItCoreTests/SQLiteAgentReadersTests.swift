@@ -236,4 +236,162 @@ final class SQLiteAgentReadersTests: XCTestCase {
         )
         XCTAssertEqual(activeIDs, Set(["oc-s1", "oc-s3"]))
     }
+
+    func testMiniMaxSQLiteReaderV2LifecycleLocksToolsQuestionnairesAndTokens() throws {
+        let now = Date(timeIntervalSince1970: 1_765_200_000)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let cutoff = now.addingTimeInterval(-600)
+
+        let dbURL = try createDatabase(named: "runtime-state.sqlite", statements: [
+            """
+            CREATE TABLE local_runtime_sessions (
+                session_id TEXT PRIMARY KEY,
+                record_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                status TEXT,
+                archived INTEGER NOT NULL DEFAULT 0,
+                visibility TEXT NOT NULL DEFAULT 'visible',
+                session_kind TEXT NOT NULL DEFAULT 'conversation',
+                workspace_dir TEXT
+            );
+            """,
+            """
+            CREATE TABLE local_runtime_session_locks (
+                session_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                owner_kind TEXT NOT NULL,
+                acquired_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL
+            );
+            """,
+            """
+            CREATE TABLE local_runtime_turn_ingress (
+                turn_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                status TEXT NOT NULL,
+                accepted_at_ms INTEGER NOT NULL,
+                completed_at_ms INTEGER
+            );
+            """,
+            """
+            CREATE TABLE questionnaire_requests (
+                request_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            """,
+            """
+            CREATE TABLE local_runtime_turn_diff_journal (
+                journal_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                tool_name TEXT,
+                tool_status TEXT,
+                created_at_ms INTEGER NOT NULL,
+                completed_at_ms INTEGER
+            );
+            """,
+            """
+            CREATE TABLE local_runtime_token_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                framework_type TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                reasoning_tokens INTEGER NOT NULL,
+                cache_read_tokens INTEGER NOT NULL,
+                cache_write_tokens INTEGER NOT NULL
+            );
+            """,
+            // 1. Live CLI session actively running a bash tool + 2 turns of token usage (incl. cache)
+            "INSERT INTO local_runtime_sessions VALUES ('mm-tool', '{}', \(nowMs), 'started', 0, 'visible', 'conversation', '/Users/gray/workinonit');",
+            "INSERT INTO local_runtime_session_locks VALUES ('mm-tool', 'turn-lease:42195:inst-a.op-1', 'tui', \(nowMs - 3000), \(nowMs + 30000));",
+            "INSERT INTO local_runtime_turn_ingress VALUES ('t-tool', 'mm-tool', 'turn', 'accepted', \(nowMs - 2000), NULL);",
+            "INSERT INTO local_runtime_turn_diff_journal VALUES ('j-old', 'mm-tool', 'read_file', 'completed', \(nowMs - 1500), \(nowMs - 1200));",
+            "INSERT INTO local_runtime_turn_diff_journal VALUES ('j-now', 'mm-tool', 'bash', 'running', \(nowMs - 500), NULL);",
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens) VALUES ('mm-tool', 'mcode', 'pi-agent', \(nowMs - 2000), 1200, 450, 150, 8000, 200);",
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens) VALUES ('mm-tool', 'mcode', 'pi-agent', \(nowMs - 1000), 600, 300, 100, 4000, 0);",
+            // 2. Desktop session waiting on interactive questionnaire (must take precedence over 'started')
+            "INSERT INTO local_runtime_sessions VALUES ('mm-wait', '{}', \(nowMs - 100), 'started', 0, 'visible', 'conversation', '/Users/gray/app');",
+            "INSERT INTO local_runtime_session_locks VALUES ('mm-wait', 'turn-lease:42196:inst-b.op-2', 'desktop', \(nowMs - 4000), \(nowMs + 30000));",
+            "INSERT INTO questionnaire_requests VALUES ('req-77', 'mm-wait', '{}', 'pending', \(nowMs));",
+            // 3. Compacting turn via turn_ingress source
+            "INSERT INTO local_runtime_sessions VALUES ('mm-compact', '{}', \(nowMs - 200), 'started', 0, 'visible', 'conversation', '/Users/gray/app');",
+            "INSERT INTO local_runtime_session_locks VALUES ('mm-compact', 'turn-lease:42195:inst-a.op-3', 'tui', \(nowMs - 2000), \(nowMs + 30000));",
+            "INSERT INTO local_runtime_turn_ingress VALUES ('t-cmp', 'mm-compact', 'compaction', 'accepted', \(nowMs - 100), NULL);",
+            // 4. Crashed/zombie session (dead PID in session lock) must be filtered out
+            "INSERT INTO local_runtime_sessions VALUES ('mm-zombie', '{}', \(nowMs - 300), 'started', 0, 'visible', 'conversation', '/Users/gray/app');",
+            "INSERT INTO local_runtime_session_locks VALUES ('mm-zombie', 'turn-lease:99999:inst-z.op-9', 'tui', \(nowMs - 5000), \(nowMs + 30000));",
+            // 5. Completed, failed, and aborted sessions
+            "INSERT INTO local_runtime_sessions VALUES ('mm-done', '{}', \(nowMs - 400), 'finished', 0, 'visible', 'conversation', '/Users/gray/done');",
+            "INSERT INTO local_runtime_sessions VALUES ('mm-err', '{}', \(nowMs - 500), 'error', 0, 'visible', 'conversation', '/Users/gray/err');",
+            "INSERT INTO local_runtime_sessions VALUES ('mm-abort', '{}', \(nowMs - 600), 'aborted', 0, 'visible', 'conversation', '/Users/gray/abort');",
+            // 6. Hidden, archived, and cron sessions must be skipped
+            "INSERT INTO local_runtime_sessions VALUES ('mm-hidden', '{}', \(nowMs), 'started', 0, 'hidden', 'conversation', '/Users/gray/h');",
+            "INSERT INTO local_runtime_sessions VALUES ('mm-arch', '{}', \(nowMs), 'finished', 1, 'visible', 'conversation', '/Users/gray/a');",
+            "INSERT INTO local_runtime_sessions VALUES ('mm-cron', '{}', \(nowMs), 'started', 0, 'visible', 'cron', '/Users/gray/c');",
+        ])
+
+        let observations = MiniMaxSQLiteReader.readObservations(
+            dbURL: dbURL,
+            since: cutoff,
+            now: now,
+            pidAlive: { $0 == 42195 || $0 == 42196 }
+        )
+        let byID = Dictionary(uniqueKeysWithValues: observations.map { ($0.event.key.nativeSessionID, $0) })
+
+        XCTAssertNil(byID["mm-zombie"])
+        XCTAssertNil(byID["mm-hidden"])
+        XCTAssertNil(byID["mm-arch"])
+        XCTAssertNil(byID["mm-cron"])
+
+        let toolObs = try XCTUnwrap(byID["mm-tool"])
+        XCTAssertEqual(toolObs.event.key, CanonicalSessionKey(tool: .minimax, nativeSessionID: "mm-tool"))
+        XCTAssertEqual(toolObs.event.surface, .cli)
+        XCTAssertEqual(toolObs.event.kind, .toolStarted(.shell))
+        XCTAssertEqual(toolObs.event.hasLiveProcessHandle, true)
+        XCTAssertEqual(toolObs.ownerPID, 42195)
+        XCTAssertEqual(toolObs.tokenUsage?.tool, .minimax)
+        XCTAssertEqual(toolObs.tokenUsage?.scopeKey, "minimax:db:mm-tool")
+        XCTAssertEqual(toolObs.tokenUsage?.observedTotalTokens, 15_000)
+
+        // Verify Token Voyage 1 token = 1 m ledger credits MiniMax ship
+        var ledger = VoyageLedger()
+        XCTAssertTrue(ledger.record(try XCTUnwrap(toolObs.tokenUsage)))
+        XCTAssertEqual(ledger.ships[AgentToolKind.minimax.rawValue]?.totalTokens, 15_000)
+
+        let waitObs = try XCTUnwrap(byID["mm-wait"])
+        XCTAssertEqual(waitObs.event.surface, .desktop)
+        XCTAssertEqual(waitObs.event.kind, .waitingInput)
+        XCTAssertEqual(waitObs.ownerPID, 42196)
+
+        XCTAssertEqual(byID["mm-compact"]?.event.kind, .compacting)
+        XCTAssertEqual(byID["mm-done"]?.event.kind, .turnCompleted)
+        XCTAssertEqual(byID["mm-err"]?.event.kind, .turnFailed(.failed))
+        XCTAssertEqual(byID["mm-abort"]?.event.kind, .turnFailed(.interrupted))
+        XCTAssertEqual(MiniMaxSQLiteReader.parseOwnerPID(from: "turn-lease:42195:uuid.op"), 42195)
+        XCTAssertNil(MiniMaxSQLiteReader.parseOwnerPID(from: "opaque-owner"))
+    }
+
+    func testMiniMaxSQLiteReaderLegacyRecordJSONFallback() throws {
+        let now = Date(timeIntervalSince1970: 1_765_200_000)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let cutoff = now.addingTimeInterval(-600)
+
+        let dbURL = try createDatabase(named: "local-runtime.sqlite", statements: [
+            "CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);",
+            "INSERT INTO local_runtime_sessions VALUES ('legacy-1', '{\"status\":\"started\",\"workspaceDir\":\"/Users/gray/legacy\",\"archived\":false,\"visibility\":\"visible\"}', \(nowMs));",
+            "INSERT INTO local_runtime_sessions VALUES ('legacy-arch', '{\"status\":\"finished\",\"archived\":true}', \(nowMs));",
+        ])
+
+        let observations = MiniMaxSQLiteReader.readObservations(dbURL: dbURL, since: cutoff, now: now)
+        XCTAssertEqual(observations.count, 1)
+        XCTAssertEqual(observations[0].event.key, CanonicalSessionKey(tool: .minimax, nativeSessionID: "legacy-1"))
+        XCTAssertEqual(observations[0].event.kind, .turnStarted)
+        XCTAssertEqual(observations[0].event.projectPath, "/Users/gray/legacy")
+    }
 }
