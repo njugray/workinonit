@@ -831,8 +831,8 @@ vertex SegmentVSOut segmentVertex(
     float2 perp = float2(-dir.y, dir.x);
 
     float pxScale = frame.viewportInfo.z;
-    float lineW = max(0.85, seg.startAndWidth.w) * pxScale;
-    float aaPad = 1.25;
+    float lineW = max(1.05, seg.startAndWidth.w) * pxScale;
+    float aaPad = 1.35;
     float halfW = lineW * 0.5 + aaPad;
 
     float4 baseClip = mix(clip0, clip1, c.x);
@@ -841,8 +841,8 @@ vertex SegmentVSOut segmentVertex(
 
     out.clipPos = baseClip;
     out.clipPos.xy += ndcOffset * baseClip.w;
-    // Slightly bias depth toward camera (0.00018) so rings/trails don't z-fight at exact horizon
-    out.clipPos.z = max(0.0, out.clipPos.z - 0.00018 * baseClip.w);
+    // Clean camera-toward depth bias prevents trajectory/orbit Z-fighting with spinning asteroids & planetary limbs
+    out.clipPos.z = max(0.0, out.clipPos.z - 0.00085 * baseClip.w);
     out.edgeDist = float2(c.y * halfW, 0.0);
     out.pxHalfWidth = lineW * 0.5;
     out.colorAndAlpha = seg.colorAndAlpha;
@@ -897,6 +897,8 @@ vertex VesselVSOut vesselVertex(
 
     out.clipPos = centerClip;
     out.clipPos.xy += q * float2(ndcX, ndcY) * centerClip.w;
+    // Slight camera-toward depth bias so beacons never Z-fight with asteroid gravel or Earth horizon
+    out.clipPos.z = max(0.0, out.clipPos.z - 0.0012 * centerClip.w);
     out.quad = q;
     out.hdrColor = v.colorAndPulse.rgb;
     out.pulse = v.colorAndPulse.w;

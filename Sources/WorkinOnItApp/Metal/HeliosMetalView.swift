@@ -254,7 +254,7 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
             topology: topology,
             edrHeadroom: clampedEDR
         )
-        if screenGeometry.isHeroDisplay {
+        if screenGeometry.isHeroDisplay, let labels {
             overlayView?.updateAgentLabels(labels)
         }
     }

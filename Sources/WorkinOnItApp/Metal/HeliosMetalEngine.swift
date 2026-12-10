@@ -419,8 +419,8 @@ final class HeliosMetalEngine {
         screen: DisplayGeometry,
         topology: DisplayTopology,
         edrHeadroom: Float
-    ) -> [HeroAgentLabel] {
-        guard isOperational else { return [] }
+    ) -> [HeroAgentLabel]? {
+        guard isOperational else { return nil }
 
         let nowUptime = ProcessInfo.processInfo.systemUptime
         let nowWall = Date().timeIntervalSince1970
@@ -465,20 +465,20 @@ final class HeliosMetalEngine {
               let sceneHDR = targets.sceneHDR,
               let depthTex = targets.msaaDepth,
               targets.bloomMips.count == HeliosViewRenderTargets.bloomMipCount
-        else { return [] }
+        else { return nil }
 
         let targetW = sceneHDR.width
         let targetH = sceneHDR.height
 
         // Synchronize triple-buffered dynamic buffers without blocking MainActor
-        guard targets.tryAcquireFrameSlot() else { return [] }
+        guard targets.tryAcquireFrameSlot() else { return nil }
 
         guard let renderPassDesc = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
               let commandBuffer = commandQueue.makeCommandBuffer()
         else {
             targets.releaseFrameSlot()
-            return []
+            return nil
         }
         commandBuffer.label = "Helios Frame"
         targets.attachFrameCompletion(to: commandBuffer)
@@ -1424,8 +1424,8 @@ final class HeliosMetalEngine {
                 // Detected live process without active turn: continuous subtle translucent trajectory.
                 if vessel.loopSamples.count >= 2 {
                     let n = max(1, vessel.loopSamples.count - 1)
-                    let width: Float = vessel.isDimmed ? 0.65 : 0.85
-                    let baseAlpha: Float = vessel.isDimmed ? 0.025 : 0.085
+                    let width: Float = vessel.isDimmed ? 0.90 : 1.05
+                    let baseAlpha: Float = vessel.isDimmed ? 0.03 : 0.10
                     for k in 0..<n {
                         let progress = Float(k + 1) / Float(n)
                         append(
@@ -1447,7 +1447,7 @@ final class HeliosMetalEngine {
                         append(
                             vessel.trail[k],
                             vessel.trail[k + 1],
-                            0.40 + 0.75 * fade,
+                            0.75 + 0.65 * fade,
                             vessel.rgb,
                             alpha,
                             0.08
@@ -1455,11 +1455,21 @@ final class HeliosMetalEngine {
                     }
                 }
             } else {
+                // Active / waiting / completed agent trajectory: continuous smooth anti-aliased arc (no dashed shimmer)
                 if vessel.loopSamples.count >= 2 {
-                    let loopWidth: Float = vessel.isDimmed ? 0.75 : 0.85
-                    let loopAlpha: Float = vessel.isDimmed ? 0.045 : (isDimState ? 0.10 : 0.14)
-                    for k in 0..<(vessel.loopSamples.count - 1) where k % 2 == 0 {
-                        append(vessel.loopSamples[k], vessel.loopSamples[k + 1], loopWidth, vessel.rgb, loopAlpha)
+                    let n = max(1, vessel.loopSamples.count - 1)
+                    let loopWidth: Float = vessel.isDimmed ? 0.95 : 1.15
+                    let loopAlpha: Float = vessel.isDimmed ? 0.045 : (isDimState ? 0.14 : 0.22)
+                    for k in 0..<n {
+                        let progress = Float(k + 1) / Float(n)
+                        append(
+                            vessel.loopSamples[k],
+                            vessel.loopSamples[k + 1],
+                            loopWidth,
+                            vessel.rgb,
+                            loopAlpha * (0.35 + 0.65 * progress),
+                            isDimState ? 0.04 : 0.10
+                        )
                     }
                 }
                 if vessel.trail.count >= 2 {
@@ -1467,13 +1477,13 @@ final class HeliosMetalEngine {
                     for k in 0..<n {
                         let frac = Float(1.0 - Double(k) / Double(n))
                         let fade = powf(frac, 1.85)
-                        let baseAlpha: Float = isDimState ? 0.28 : (vessel.state == .completed ? 0.30 : 0.68)
+                        let baseAlpha: Float = isDimState ? 0.30 : (vessel.state == .completed ? 0.32 : 0.70)
                         let finalAlpha = fade * baseAlpha * (vessel.isDimmed ? 0.25 : 1.0)
-                        let boost: Float = vessel.isDimmed ? 0.04 : (isDimState ? 0.1 : 0.55)
+                        let boost: Float = vessel.isDimmed ? 0.04 : (isDimState ? 0.12 : 0.50)
                         append(
                             vessel.trail[k],
                             vessel.trail[k + 1],
-                            0.45 + 1.35 * fade,
+                            0.85 + 1.25 * fade,
                             vessel.rgb,
                             finalAlpha,
                             boost
@@ -1494,7 +1504,8 @@ final class HeliosMetalEngine {
     ) -> Int {
         let ptr = buffer.contents().bindMemory(to: VesselInstance.self, capacity: HeliosViewRenderTargets.maxVessels)
         let count = min(vessels.count, HeliosViewRenderTargets.maxVessels)
-        let breath = Float(0.5 + 0.5 * sin(animTime * 2.4))
+        // Slow, serene breathing rhythm (no harsh blinking)
+        let breath = Float(0.5 + 0.5 * sin(animTime * 1.1))
 
         for i in 0..<count {
             let v = vessels[i]
@@ -1503,16 +1514,16 @@ final class HeliosMetalEngine {
             let sizePx: Float
             if v.isHighlighted {
                 sizePx = 14.5
-                pulse = 0.86 + 0.26 * breath
+                pulse = 0.90 + 0.14 * breath
             } else if v.isDimmed {
                 sizePx = 8.0
-                pulse = 0.16
+                pulse = 0.18
             } else if v.state == .idle {
                 sizePx = 7.6
-                pulse = 0.20 + 0.06 * breath
+                pulse = 0.22 + 0.04 * breath
             } else {
                 sizePx = isWorking ? 11.0 : 9.5
-                pulse = isWorking ? (0.65 + 0.35 * breath) : (v.state == .waiting || v.state == .error ? 0.45 : 0.25)
+                pulse = isWorking ? (0.80 + 0.18 * breath) : (v.state == .waiting || v.state == .error ? 0.48 : 0.28)
             }
             ptr[i] = VesselInstance(
                 posAndSize: SIMD4<Float>(v.position.x, v.position.y, v.position.z, sizePx),

@@ -528,7 +528,7 @@ actor PassiveAgentMonitor {
 
         let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
         let gate = activationGate.update(liveTools: liveTools, now: now)
-        tracker.setLiveProcessTools(Array(gate.liveTools))
+        tracker.setLiveProcessTools(Array(gate.activeMonitoredTools))
         updateFSEventsWatcher(for: gate.activeMonitoredTools)
 
         if !gate.activeMonitoredTools.isEmpty {
@@ -567,7 +567,7 @@ actor PassiveAgentMonitor {
 
         let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
         let gate = activationGate.update(liveTools: liveTools, now: now)
-        tracker.setLiveProcessTools(Array(gate.liveTools))
+        tracker.setLiveProcessTools(Array(gate.activeMonitoredTools))
 
         if !gate.newlyActivatedTools.isEmpty
             || now.timeIntervalSince(lastConfiguredSourcesRefreshAt) >= Self.configuredSourcesRefreshInterval {

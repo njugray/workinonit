@@ -23,9 +23,28 @@ final class HeliosCameraOverlayView: NSView {
     private let exitShortcutTitle: String?
     private let onExpandedChanged: ((Bool) -> Void)?
 
+    private final class LabelSlot {
+        let container: CALayer
+        let dot: CALayer
+        let text: CATextLayer
+        var lastLabel: String = ""
+        var lastState: AgentSessionState?
+        var lastHighlighted: Bool = false
+        var lastDimmed: Bool = false
+        var lastFlipLeft: Bool?
+        var lastColor: NSColor?
+        var cachedTextW: CGFloat = 0
+
+        init(container: CALayer, dot: CALayer, text: CATextLayer) {
+            self.container = container
+            self.dot = dot
+            self.text = text
+        }
+    }
+
     // Floating Agent labels layer (bottom-left AppKit coordinates)
     private let labelsHostLayer = CALayer()
-    private var labelSlots: [(container: CALayer, dot: CALayer, text: CATextLayer)] = []
+    private var labelSlots: [LabelSlot] = []
 
     // Unified bottom-right pill bar (default hidden, fades in on mouse activity, hides after 3s stillness)
     private let controlGroupEffectView = NSVisualEffectView()
@@ -182,60 +201,92 @@ final class HeliosCameraOverlayView: NSView {
     func updateAgentLabels(_ labels: [HeroAgentLabel]) {
         let viewW = bounds.width
         let viewH = bounds.height
+        let scale = max(1.0, window?.backingScaleFactor ?? labelsHostLayer.contentsScale)
+        let textH: CGFloat = 16
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
         for (index, slot) in labelSlots.enumerated() {
             guard index < labels.count else {
-                slot.container.isHidden = true
+                if !slot.container.isHidden {
+                    slot.container.isHidden = true
+                }
                 continue
             }
             let item = labels[index]
-            let font = NSFont.systemFont(ofSize: 11.5, weight: item.isHighlighted ? .semibold : .medium)
-            let textSize = (item.label as NSString).size(withAttributes: [.font: font])
-            let textW = ceil(textSize.width) + 8
-            let textH: CGFloat = 16
-
-            let flipLeft = item.point.x > viewW - (textW + 24)
-            let labelX = flipLeft
-                ? max(12, item.point.x - 10 - textW)
-                : min(viewW - textW - 12, item.point.x + 10)
-            let clampedY = max(18, min(viewH - 18, item.point.y))
-
-            slot.container.isHidden = false
-            slot.container.frame = CGRect(x: labelX, y: clampedY - textH * 0.5, width: textW, height: textH)
-
-            let dotSize: CGFloat = item.isHighlighted ? 5.0 : 4.0
-            let dotX: CGFloat = flipLeft ? textW - dotSize : -dotSize
-            slot.dot.frame = CGRect(x: dotX, y: (textH - dotSize) * 0.5, width: dotSize, height: dotSize)
-            slot.dot.cornerRadius = dotSize * 0.5
-
-            let dotAlpha: CGFloat
-            let textAlpha: CGFloat
-            if item.isHighlighted {
-                dotAlpha = 0.98
-                textAlpha = 0.98
-            } else if item.isDimmed {
-                dotAlpha = 0.25
-                textAlpha = 0.24
-            } else if item.state == .idle {
-                dotAlpha = 0.36
-                textAlpha = 0.42
-            } else {
-                dotAlpha = item.state == .completed ? 0.55 : 0.85
-                textAlpha = (item.state == .waiting || item.state == .error) ? 0.82 : 0.72
+            let contentChanged = (slot.lastLabel != item.label || slot.lastHighlighted != item.isHighlighted)
+            if contentChanged {
+                let font = NSFont.systemFont(ofSize: 11.5, weight: item.isHighlighted ? .semibold : .medium)
+                let textSize = (item.label as NSString).size(withAttributes: [.font: font])
+                slot.cachedTextW = ceil(textSize.width) + 8
+                slot.text.font = font
+                slot.text.string = item.label
+                slot.lastLabel = item.label
             }
 
-            slot.dot.backgroundColor = item.srgbColor.withAlphaComponent(dotAlpha).cgColor
-            slot.text.font = font
-            slot.text.string = item.label
-            slot.text.frame = CGRect(x: flipLeft ? -6 : 4, y: -1, width: textW, height: textH)
-            slot.text.alignmentMode = flipLeft ? .right : .left
-            let tint = item.isHighlighted
-                ? NSColor(srgbRed: 0.98, green: 0.94, blue: 0.84, alpha: textAlpha)
-                : NSColor(white: 0.94, alpha: textAlpha)
-            slot.text.foregroundColor = tint.cgColor
+            let textW = slot.cachedTextW
+            let flipLeft = item.point.x > viewW - (textW + 24)
+            let rawX = flipLeft
+                ? max(12, item.point.x - 10 - textW)
+                : min(viewW - textW - 12, item.point.x + 10)
+            let rawY = max(18, min(viewH - 18, item.point.y)) - textH * 0.5
+
+            // Snap to physical Retina pixels so CATextLayer never shimmers on fractional coordinates
+            let snappedX = (rawX * scale).rounded() / scale
+            let snappedY = (rawY * scale).rounded() / scale
+            let nextFrame = CGRect(x: snappedX, y: snappedY, width: textW, height: textH)
+
+            if slot.container.isHidden {
+                slot.container.isHidden = false
+            }
+            if slot.container.frame != nextFrame {
+                slot.container.frame = nextFrame
+            }
+
+            let layoutChanged = contentChanged || slot.lastFlipLeft != flipLeft
+            if layoutChanged {
+                let dotSize: CGFloat = item.isHighlighted ? 5.0 : 4.0
+                let dotX: CGFloat = flipLeft ? textW - dotSize : -dotSize
+                slot.dot.frame = CGRect(x: dotX, y: (textH - dotSize) * 0.5, width: dotSize, height: dotSize)
+                slot.dot.cornerRadius = dotSize * 0.5
+                slot.text.frame = CGRect(x: flipLeft ? -6 : 4, y: -1, width: textW, height: textH)
+                slot.text.alignmentMode = flipLeft ? .right : .left
+                slot.lastFlipLeft = flipLeft
+            }
+
+            let styleChanged = contentChanged
+                || slot.lastState != item.state
+                || slot.lastDimmed != item.isDimmed
+                || slot.lastColor != item.srgbColor
+            if styleChanged {
+                let dotAlpha: CGFloat
+                let textAlpha: CGFloat
+                if item.isHighlighted {
+                    dotAlpha = 0.98
+                    textAlpha = 0.98
+                } else if item.isDimmed {
+                    dotAlpha = 0.25
+                    textAlpha = 0.24
+                } else if item.state == .idle {
+                    dotAlpha = 0.36
+                    textAlpha = 0.42
+                } else {
+                    dotAlpha = item.state == .completed ? 0.55 : 0.85
+                    textAlpha = (item.state == .waiting || item.state == .error) ? 0.82 : 0.72
+                }
+
+                slot.dot.backgroundColor = item.srgbColor.withAlphaComponent(dotAlpha).cgColor
+                let tint = item.isHighlighted
+                    ? NSColor(srgbRed: 0.98, green: 0.94, blue: 0.84, alpha: textAlpha)
+                    : NSColor(white: 0.94, alpha: textAlpha)
+                slot.text.foregroundColor = tint.cgColor
+
+                slot.lastState = item.state
+                slot.lastHighlighted = item.isHighlighted
+                slot.lastDimmed = item.isDimmed
+                slot.lastColor = item.srgbColor
+            }
         }
 
         CATransaction.commit()
@@ -264,7 +315,7 @@ final class HeliosCameraOverlayView: NSView {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
 
-        for _ in 0..<(AgentVesselSlot.slots.count + 2) {
+        for _ in 0..<16 {
             let container = CALayer()
             container.isHidden = true
             container.contentsScale = scale
@@ -285,7 +336,7 @@ final class HeliosCameraOverlayView: NSView {
             container.addSublayer(dot)
             container.addSublayer(text)
             labelsHostLayer.addSublayer(container)
-            labelSlots.append((container, dot, text))
+            labelSlots.append(LabelSlot(container: container, dot: dot, text: text))
         }
     }
 
