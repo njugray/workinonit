@@ -17,7 +17,7 @@
 
 1. **纯原生 Swift + Metal —— 极小体积，极低开销**
    - 100% 原生 **Swift 6 + AppKit + Metal** 构建，零 Electron、零 WebKit、零浏览器内核负担。
-   - 完整公证版 macOS（Apple Silicon）压缩包仅约 **7 MB**（已包含 2K 行星贴图、预编译 `.metallib` 着色器与 Sparkle 自动更新框架）。
+   - 完整公证版 macOS（Apple Silicon）压缩包仅约 **4 MB**（已包含 2K 核心行星贴图、Retina 应用图标、预编译 `.metallib` 着色器与 Sparkle 自动更新框架）。
    - **进程门控式按需监听**：后台仅以轻量进程探测按需拉起 `FSEvents` 与只读 SQLite/日志轮询；当没有 Agent 运行时自动彻底释放全部文件监听句柄，静置状态下 CPU 与内存占用近乎为零。
 
 2. **以屏保代替硬锁屏 —— 让 Computer Use 持续无阻运行**

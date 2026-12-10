@@ -17,7 +17,7 @@ When you step away from your Mac while AI coding agents or Computer Use workflow
 
 1. **Pure Native Swift & Metal — Tiny Footprint, Minimal Overhead**
    - Built 100% natively with **Swift 6, AppKit, and Metal**—no Electron, no WebKit, and no bundled browser runtime.
-   - **~7 MB** notarized macOS arm64 distribution (including 2K planetary textures, precompiled `.metallib` shaders, and Sparkle auto-updates).
+   - **~4 MB** notarized macOS arm64 distribution (including 2K hero planetary textures, Retina app icon, precompiled `.metallib` shaders, and Sparkle auto-updates).
    - **Process-Gated Resource Efficiency**: A lightweight background watchdog activates `FSEvents` and read-only SQLite/log pollers *only* while matching agent processes are actually running, and releases all file watchers automatically after exit—leaving zero open watcher handles and near-zero idle CPU/memory footprint.
 
 2. **Ambient Screensaver Instead of Hard Lock — Built for Computer Use**
