@@ -2,44 +2,62 @@
 
 **English** | [中文](README.zh-CN.md)
 
-> Hey boss, I stepped away. My AI agents are still workin’ on it. A macOS screensaver with installable animations.
+> **Step away from your desk. Let your AI agents keep flying.**  
+> A pure-native Swift & Metal multi-display ambient screensaver for macOS that keeps Computer Use alive and visualizes live AI agent activity across a real-time 3D Solar System.
 
-Step away from your desk while your Mac keeps running. **workin’ on it** (Chinese name: **在干着呢**) is a customizable fullscreen screensaver app for macOS: trigger a fullscreen animation with a single shortcut so anyone across the room can tell your machine is still hard at work, then press a key when you’re back to pick up right where you left off.
+---
 
-## Product Positioning & Goals
+## Why workin’ on it?
 
-- **Use Case**: You step away briefly while AI agents or background tasks keep running on your Mac. Instead of letting the screen go dark or dropping straight into the system lock screen, your displays stay awake with an ambient, glanceable fullscreen animation.
-- **Core Value**: Users can install, switch, and build their own fullscreen animation packages. Once connected to real AI task states, different animation packages share the same underlying state data while expressing it in completely different visual styles.
-- **Compatible with Computer Use & GUI Agents**: While the screensaver is active, your displays show only the animation while macOS stays logged in and background tasks keep running. Codex Computer Use can still capture live frames of individual covered windows underneath—verified across a three-display setup with a running stopwatch, where consecutive captures read updated timestamps.
-- **Naming**:
-  - English Name: **workin’ on it**
-  - Chinese Name: **在干着呢**
-  - Repository: `workinonit`
+When you step away from your Mac while AI coding agents or Computer Use workflows are mid-flight, locking the screen breaks GUI automation—while leaving raw terminals open looks messy and gives zero high-level signal.
 
-## Core Capability Goals
+**workin’ on it** (Chinese name: **在干着呢**) turns your displays into a calm, glanceable 3D Solar System powered by your real local AI agents, keeping your desktop awake underneath and ready to resume in one keystroke.
 
-1. **Effortless Entry, Exit & Focus Restoration**
-   - Lives lightly in the macOS menu bar with a global shortcut to enter fullscreen coverage and either the same shortcut or a custom exit key to dismiss.
-   - Restores focus to the previously active application on exit so your workflow is never interrupted.
-2. **Multi-Display Coverage & Display Awake Assertion**
-   - Creates a borderless fullscreen overlay window on every connected display and automatically adapts when external monitors are connected or removed.
-   - Requests display sleep prevention while active, and immediately dismisses overlays and releases the power assertion on exit, session switch, system sleep, or app deactivation (without replacing macOS system lock).
-3. **Installable, Replaceable Local Animation Packages**
-   - Encapsulates each animation as a self-contained local folder rendered via Web technologies, supporting a built-in default animation alongside installing, switching, and updating external packages by ID.
-   - Enforces strict sandboxing: loads only local package resources, blocks remote network requests and invalid paths, and keeps host controls (windows, hotkeys, power management) completely isolated from animation content.
-4. **Real AI Task State Integration (Decoupled State & Visuals)**
-   - The host app handles integrating with AI tools’ real event/state interfaces, merging multiple sessions, and detecting stale states—distinguishing *working*, *waiting for input*, *completed*, and *disconnected/no source* rather than relying on mere process existence.
-   - The host exposes a unified, read-only state snapshot to animation packages so any animation can visualize the same live activity in its own way—from calm water ripples reflecting overall load to pixel-art characters showing each task’s progress.
+### Key Highlights
 
-## Roadmap
+1. **Pure Native Swift & Metal — Tiny Footprint, Minimal Overhead**
+   - Built 100% natively with **Swift 6, AppKit, and Metal**—no Electron, no WebKit, and no bundled browser runtime.
+   - **~7 MB** notarized macOS arm64 distribution (including 2K planetary textures, precompiled `.metallib` shaders, and Sparkle auto-updates).
+   - **Process-Gated Resource Efficiency**: A lightweight background watchdog activates `FSEvents` and read-only SQLite/log pollers *only* while matching agent processes are actually running, and releases all file watchers automatically after exit—leaving zero open watcher handles and near-zero idle CPU/memory footprint.
 
-- **Phase 1 · Core Experience Baseline**: Complete macOS multi-display, hotkey, display-awake, and local animation package verification.
-- **Phase 2 · First Real AI Tool Integration**: Connect the first real AI tool (e.g., Codex or terminal agent sessions) with reliable session state tracking across working, waiting, and finished states.
-- **Phase 3 · Unified State Protocol & Multi-Package Showcase**: Finalize the read-only state snapshot interface and drive multiple distinct animation packages from the same live state, establishing an open format for custom animations.
+2. **Ambient Screensaver Instead of Hard Lock — Built for Computer Use**
+   - Standard macOS Lock Screen suspends live window compositing and interrupts GUI/Computer Use agents.
+   - **workin’ on it** drapes borderless fullscreen Metal canvases over your displays while keeping macOS logged in and awake (`IOPMAssertion` display-awake + App Nap exemption), allowing Computer Use tools to keep capturing individual underlying windows and driving workflows uninterrupted (verified on a 3-display setup with live ticking window captures underneath).
+   - Screenshot-safe (taking a screenshot won't dismiss the screensaver), instant focus restoration on exit, plus an optional **Touch ID / system password** fallback unlock in the HUD if you forget your exit shortcut.
+
+3. **Glanceable Agent Telemetry for Your Desk & Team**
+   - Makes invisible background AI work immediately legible from across the room—teammates can see at a glance that your machine is actively working, which agents are busy, waiting for input, or standing by, and how much progress they've logged.
+   - **Zero-Touch Passive Detection for 40+ Local AI Agents**: Automatically detects Claude Code, Codex, Antigravity, Cursor, Gemini CLI, Copilot CLI, OpenCode, Qwen Code, Kimi Code, MiniMax Code, Cline, Oh My Pi, Goose, Kiro, and [many more](docs/agent-passive-detection-research.md)—strictly read-only, with no plugins, shell hooks, or config changes.
+   - **Token Voyage (`1 token = 1 meter`)**: Each agent pilots its own spacecraft outward from Earth along a live ephemeris Solar System trajectory; hover any agent in the auto-hiding **Activity** leaderboard to inspect its flight path, even when idle.
+
+4. **Synchronized Multi-Display Choreography**
+   - Spans **all connected monitors** as one cohesive cosmic stage—tested on mixed dual-4K + 2K setups.
+   - Designate any monitor as your **Hero Display** for the Solar System centerpiece while side screens extend deep-space starfields and outer trajectories in lockstep, automatically adapting whenever external displays are connected, disconnected, or rearranged.
+
+---
+
+## Everyday Experience
+
+- **Menu Bar Native**: Lives quietly in the macOS menu bar with a live status summary (`working`, `waiting`, `completed`, `idle (N running)`).
+- **One-Key Toggle**: Press `⌃⌥⌘9` (customizable in **Settings…**) to enter or exit, with automatic focus restoration to your previous app.
+- **Auto-Hiding Controls**: Camera presets, the Activity voyage leaderboard, and the Touch ID unlock trigger stay completely invisible until you move the cursor, then fade out after 3 seconds of stillness.
+- **Subtle Custom Typography**: Optionally display a low-luminance translucent lock-screen message—or hide it completely for an unobstructed Solar System view.
+- **Built-In Auto-Updates**: Signed, notarized releases with Sparkle in-app updates (**Check for Updates…**).
+
+---
 
 ## Getting Started (macOS)
 
-Requires **macOS 14.0+** and **Swift 6.0+**.
+### Requirements
+
+- **macOS 14.0 (Sonoma)+** (Apple Silicon / Metal-capable Mac)
+- **Swift 6.0+** (only needed when building from source)
+
+### Download Prebuilt App
+
+Download the latest notarized build from [GitHub Releases](https://github.com/njugray/workinonit/releases), unzip `WorkinOnIt.app`, and move it to `/Applications`.
+
+### Build & Run from Source
 
 ```bash
 xcrun swift test
@@ -47,29 +65,41 @@ xcrun swift test
 /usr/bin/open "$PWD/.build/WorkinOnIt.app"
 ```
 
-Once launched, look for the sparkles icon in the menu bar. Choose **Start Screensaver** or press `⌃⌥⌘9` to enter fullscreen animation, and press it again (or your custom exit key from **Settings…**) to return.
+Once launched, click the sparkles icon (`✦`) in the menu bar to start the screensaver, open **Developer Preview…**, or customize shortcuts, hero display, and headline visibility in **Settings…**.
 
-See [docs/custom-animations.md](docs/custom-animations.md) for creating custom animation packages, [docs/agent-passive-detection-research.md](docs/agent-passive-detection-research.md) for passive local AI agent detection notes, and [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
+---
 
 ## Project Structure
 
 ```text
 .
-├── Package.swift                          # Swift 6 package manifest
+├── Package.swift                             # Swift 6 package manifest (AppKit + Metal + Sparkle)
 ├── Sources/
-│   ├── WorkinOnItCore/                    # Core models, ephemeris & passive agent parsers
-│   └── WorkinOnItApp/                     # macOS menu bar app, hotkeys, Metal renderer & FSEvents monitor
+│   ├── WorkinOnItCore/                       # Session tracker, Token Voyage ledger, Solar System ephemeris,
+│   │                                         # process matcher & 40+ read-only passive agent parsers
+│   └── WorkinOnItApp/                        # Menu bar app, global hotkeys, Touch ID fallback,
+│       ├── Metal/                            # Pure Metal 3D Solar System renderer, shaders & HUD overlay
+│       ├── PassiveAgentMonitor.swift         # Process-gated FSEvents + SQLite/snapshot observer
+│       └── ProcessLivenessWatchdog.swift     # Low-overhead macOS process & open-file watchdog
 ├── Resources/
-│   └── BuiltInAnimations/                 # Built-in assets
+│   └── HeliosTextures/                       # Bundled 2K planetary surface textures
 ├── Tests/
-│   └── WorkinOnItCoreTests/               # Core unit tests
+│   └── WorkinOnItCoreTests/                  # Core unit test suite
 ├── Scripts/
-│   └── build-app.sh                       # Builds, bundles, and ad-hoc signs WorkinOnIt.app
-└── docs/
-    ├── agent-passive-detection-research.md # 47-agent macOS passive detection research & Wave 0-3 roadmap
-    └── custom-animations.md               # Custom animation package guide
+│   └── build-app.sh                          # Compiles Swift + Metal shaders, bundles Sparkle & signs .app
+├── docs/
+│   ├── agent-passive-detection-research.md   # 47-agent macOS passive detection research & architecture
+│   └── release-setup.md                      # Signing, notarization & Sparkle release pipeline guide
+├── DISCLAIMER.md                             # Security, Computer Use, privacy & trademark notices
+└── CONTRIBUTING.md                           # Contribution guidelines
 ```
 
-## Trademarks & Disclaimer
+---
 
-All product names, tool names, and trademarks mentioned in this project (including Claude, OpenAI, Codex, Antigravity, and macOS) belong to their respective owners. **workin’ on it** is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or Apple. Built-in themes use only original geometric visual elements and indicative text abbreviations.
+## Disclaimer & Trademarks
+
+> **Important Security Notice**: **workin’ on it** is a visual screensaver overlay—**not** a replacement for macOS Lock Screen (`⌃⌘Q`). Because your macOS session intentionally stays unlocked underneath so background agents and Computer Use can keep running, do not rely on this app to protect unattended devices in untrusted or high-security environments.
+
+All third-party product names and trademarks mentioned in this project belong to their respective owners; **workin’ on it** is an independent open-source project with no affiliation or endorsement.
+
+Please read the full [**DISCLAIMER.md**](DISCLAIMER.md) before use.

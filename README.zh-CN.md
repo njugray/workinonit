@@ -2,44 +2,62 @@
 
 [English](README.md) | **中文**
 
-> Hey boss, I stepped away. My AI agents are still workin’ on it. A macOS screensaver with installable animations.
+> **人先走开，AI 继续干活。**  
+> 一款纯原生 Swift + Metal 打造的 macOS 多屏动态屏保：在不中断后台 Computer Use 自动化的前提下，用实时 3D 太阳系把本地 AI Agent 的运行状态与 Token 航程直观呈现在工位屏幕上。
 
-短暂离开工位，Mac 上的活儿还在跑。**在干着呢** 是一款面向 macOS 的可定制全屏动画屏保应用：离开时一键亮起动画，远处一眼就能看出电脑还在干活；回来按一下键，立刻无缝接上刚才的工作。
+---
 
-## 产品定位与目标
+## 为什么做「在干着呢」？
 
-- **场景**：短暂离开工位，但 Mac 上仍有 AI Agent 或自动化任务在持续执行。相比直接息屏或进入系统锁屏，需要一块既美观又能从远处读出“正在干活”的全屏画面。
-- **核心卖点**：把整套全屏动画交给用户自由安装、切换和创作；接入真实 AI 任务状态后，不同动画包共享同一套任务状态数据，却可以用各自完全不同的画面语言来表达。
-- **支持 Computer Use 持续工作**：开启屏保后，显示器只显示动画，Mac 保持登录，后台任务继续运行。Codex Computer Use 仍能单独截取被覆盖窗口的实时画面——三屏覆盖时已用秒表实测，两次截图都读到了更新后的时间。
-- **产品名**：
-  - 英文名：**workin’ on it**
-  - 中文名：**在干着呢**
-  - 仓库名：`workinonit`
+短暂离开工位时，电脑上的 AI Agent 或 Computer Use 任务还在跑：直接系统锁屏会打断 GUI 自动化，任由一堆终端和代码窗口敞开着又杂乱无章，旁人也看不出电脑到底在忙什么。
 
-## 核心能力目标
+**workin’ on it（在干着呢）** 用一片深邃克制的 3D 太阳系覆盖桌面——底层会话保持活跃，后台任务照常推进，路过的同事一眼就能读出你的 Agent 正在运转；回来按一下键，立刻无缝回到刚才的工作焦点。
 
-1. **轻量进出与焦点还原**
-   - 常驻 macOS 菜单栏，支持全局快捷键一键进入全屏覆盖，并支持默认同键或独立退出键快速返回。
-   - 退出时自动将焦点归还给进入前的前台应用，不打断原有工作流。
-2. **多屏覆盖与防休眠保亮**
-   - 为每块显示器独立建立全屏覆盖窗口，并在外接显示器插拔或分辨率变化时自动适配。
-   - 覆盖显示期间保持显示器开启；在手动退出、系统会话切换、休眠或应用失焦时立即关闭覆盖并释放保亮请求（不替代 macOS 系统锁屏）。
-3. **可安装、可替换的本地动画包**
-   - 动画包以独立文件夹封装（基于 Web 技术渲染），支持内置默认动画与外部动画包的安装、切换与同标识更新。
-   - 严格隔离沙箱边界：仅加载包内本地资源，拦截外部网络请求与非法路径访问；动画内容只负责画面呈现，不控制宿主的窗口、快捷键或电源策略。
-4. **真实 AI 任务状态驱动（视觉与状态解耦）**
-   - 宿主负责对接具体 AI 工具的事件/状态接口、归并多会话并判断状态过期（以真实任务状态为准，而非仅检测进程存在），区分「工作中」「等待用户输入」「已结束」以及无来源/断开状态。
-   - 宿主向动画包提供统一、只读的状态快照，让任意动画包都能用自己的视觉风格呈现同一份工作状态——例如用水面涟漪反映整体忙闲，或用像素角色逐个展示每个任务的实时进展。
+### 核心特性
 
-## 阶段规划
+1. **纯原生 Swift + Metal —— 极小体积，极低开销**
+   - 100% 原生 **Swift 6 + AppKit + Metal** 构建，零 Electron、零 WebKit、零浏览器内核负担。
+   - 完整公证版 macOS（Apple Silicon）压缩包仅约 **7 MB**（已包含 2K 行星贴图、预编译 `.metallib` 着色器与 Sparkle 自动更新框架）。
+   - **进程门控式按需监听**：后台仅以轻量进程探测按需拉起 `FSEvents` 与只读 SQLite/日志轮询；当没有 Agent 运行时自动彻底释放全部文件监听句柄，静置状态下 CPU 与内存占用近乎为零。
 
-- **阶段一 · 核心体验基线**：完善多屏覆盖、快捷键、保亮与本地动画包管理的 macOS 实机体验验收。
-- **阶段二 · 首个 AI 工具状态接入**：打通首个真实 AI 工具（如 Codex / 终端会话等）的状态采集与会话状态机，验证可靠区分工作、等待输入与完成状态。
-- **阶段三 · 统一状态协议与多动画包联动**：沉淀面向动画包的只读状态接口，用同一份真实状态同时驱动多套不同风格的动画包，形成可扩展的动画包制作规范与生态。
+2. **以屏保代替硬锁屏 —— 让 Computer Use 持续无阻运行**
+   - macOS 原生系统锁屏会暂停桌面窗口合成，导致依赖屏幕画面与交互的 Computer Use / GUI Agent 中途卡死。
+   - **workin’ on it** 在顶层铺设无边框全屏 Metal 画布，同时保持当前 macOS 登录态与屏幕常亮（`IOPMAssertion` 防休眠 + 豁免 App Nap），让后台 Agent 与 Computer Use 在屏保背后照常读取目标窗口并持续操作（已在三屏环境下通过实时秒表窗口截帧验证）。
+   - 截屏不误退出，退出时自动还原进入前的活跃窗口焦点；若忘记退出快捷键，还可在 HUD 中通过 **Touch ID / 系统密码** 兜底解锁。
 
-## 本地构建与运行（macOS）
+3. **工位状态一目了然 —— 让同事一眼看清你的 Agent 进度**
+   - 将原本藏在终端与后台里的 AI 工作流转化为远处可读的桌面视觉信号：哪些 Agent 正在执行、哪些在等待人工确认、哪些处于后台待机，以及各自跑出了多远，一目了然。
+   - **零配置被动检测 40+ 款本地 AI Agent**：原生支持 Claude Code、Codex、Antigravity、Cursor、Gemini CLI、Copilot CLI、OpenCode、Qwen Code、Kimi Code、MiniMax Code、Cline、Oh My Pi、Goose、Kiro 等（完整清单见 [调研文档](docs/agent-passive-detection-research.md)）——严格只读，不注入任何插件、Hook 或改写配置文件。
+   - **Token 远航（`1 token = 1 m`）**：每个 Agent 驾驶独立飞船从地球启航驶向深空；鼠标移动唤出自动隐藏的控制栏，在「活动」排行榜中悬停任意 Agent 即可查看其专属飞行轨迹，即使当前空闲也可随时回看。
 
-需要 **macOS 14.0+** 和 **Swift 6.0+**。
+4. **跨多块外接显示器同步联播**
+   - 原生支持**多屏拓扑协同渲染**（已在双 4K + 2K 混合多屏环境实测）。
+   - 支持自由指定任意屏幕作为太阳系主视觉中心（Hero Display），其余副屏同步延展深空星野与外环航迹；外接显示器热插拔或排列变化时自动适配重排。
+
+---
+
+## 日常使用体验
+
+- **轻量常驻菜单栏**：菜单栏实时汇总当前 Agent 状态（`working`、`waiting`、`completed`、`idle (N running)`）。
+- **一键进出**：默认按 `⌃⌥⌘9` 一键启动或退出（可在 **Settings…** 中自定义独立的启动/退出快捷键），退出自动归还焦点。
+- **无打扰自适应 HUD**：视角切换、活动排行与 Touch ID 解锁按钮默认完全透明隐藏，鼠标移动时浮现，静止 3 秒后自动隐去。
+- **克制的锁屏文字**：支持低亮度高透明度的自定义标题显示，也可在设置中一键彻底关闭，只留纯净星空。
+- **内置自动更新**：已签名并通过 Apple 公证，内置 Sparkle 更新机制（菜单栏点击 **Check for Updates…** 即可升级）。
+
+---
+
+## 快速开始（macOS）
+
+### 运行环境
+
+- **macOS 14.0 (Sonoma)+**（Apple Silicon / 支持 Metal 的 Mac）
+- **Swift 6.0+**（仅本地源码构建时需要）
+
+### 下载预编译安装包
+
+前往 [GitHub Releases](https://github.com/njugray/workinonit/releases) 下载最新公证版压缩包，解压后将 `WorkinOnIt.app` 拖入 `/Applications` 即可运行。
+
+### 本地源码构建与运行
 
 ```bash
 xcrun swift test
@@ -47,29 +65,41 @@ xcrun swift test
 /usr/bin/open "$PWD/.build/WorkinOnIt.app"
 ```
 
-启动后在菜单栏找到闪光图标，点击 **Start Screensaver** 或按 `⌃⌥⌘9` 进入全屏动画，再按一次（或在 **Settings…** 中设置的独立退出键）即可返回。
+启动后在菜单栏找到闪光图标（`✦`），即可一键开启屏保、打开 **Developer Preview…** 预览，或在 **Settings…** 中配置快捷键、主视觉显示器与锁屏文字。
 
-自定义动画包说明见 [docs/custom-animations.md](docs/custom-animations.md)，47 款 AI Agent 纯被动本地检测调研见 [docs/agent-passive-detection-research.md](docs/agent-passive-detection-research.md)，贡献与开发规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+---
 
 ## 目录结构
 
 ```text
 .
-├── Package.swift                          # Swift 6 包配置
+├── Package.swift                             # Swift 6 包配置（AppKit + Metal + Sparkle）
 ├── Sources/
-│   ├── WorkinOnItCore/                    # 核心状态模型、星历计算与纯被动日志/SQLite 解析器
-│   └── WorkinOnItApp/                     # macOS 菜单栏应用、快捷键、Metal 渲染器与 FSEvents 监听
+│   ├── WorkinOnItCore/                       # 会话状态机、Token 远航账本、太阳系星历、
+│   │                                         # 进程匹配器与 40+ 款纯被动只读解析器
+│   └── WorkinOnItApp/                        # 菜单栏主程序、全局快捷键、Touch ID 兜底解锁
+│       ├── Metal/                            # 纯 Metal 3D 太阳系渲染引擎、着色器与 HUD 叠层
+│       ├── PassiveAgentMonitor.swift         # 进程门控 FSEvents + SQLite/快照监听器
+│       └── ProcessLivenessWatchdog.swift     # 低开销 macOS 进程与文件句柄看门狗
 ├── Resources/
-│   └── BuiltInAnimations/                 # 内置视觉资源
+│   └── HeliosTextures/                       # 内置 2K 行星表面贴图资源
 ├── Tests/
-│   └── WorkinOnItCoreTests/               # 核心单元测试
+│   └── WorkinOnItCoreTests/                  # 核心单元测试套件
 ├── Scripts/
-│   └── build-app.sh                       # 构建、打包与本地签名脚本
-└── docs/
-    ├── agent-passive-detection-research.md # 47 款 Agent macOS 纯被动检测调研与 Wave 0-3 路线图
-    └── custom-animations.md               # 自定义动画包制作指南
+│   └── build-app.sh                          # 编译 Swift 与 Metal 着色器、打包 Sparkle 并签名
+├── docs/
+│   ├── agent-passive-detection-research.md   # 47 款 Agent macOS 纯被动检测调研与架构文档
+│   └── release-setup.md                      # 签名、公证与 Sparkle 发布流水线说明
+├── DISCLAIMER.md                             # 安全边界、Computer Use 风险、隐私与商标免责声明
+└── CONTRIBUTING.md                           # 贡献与开发规范
 ```
 
-## 商标与免责声明
+---
 
-本项目中提及的 Claude、OpenAI、Codex、Antigravity、macOS 等名称及相关标识均为各自所有者的商标。**workin’ on it（在干着呢）** 为独立开源项目，与 Anthropic、OpenAI、Google、Apple 等公司无任何官方关联、赞助或背书关系。内置主题均仅采用原创几何视觉元素与指示性文本标识。
+## 免责声明与商标说明
+
+> **重要安全提示**：**workin’ on it（在干着呢）** 是桌面视觉覆盖屏保，**不能替代** macOS 系统锁屏（`⌃⌘Q`）。为保证后台 Agent 与 Computer Use 持续运行，底层系统会话会保持已登录状态；在公共场所或对终端安全有严格要求的环境下离开工位时，请务必使用系统原生锁屏。
+
+本项目中提及的所有第三方产品名、工具名及商标均归各自权利人所有；**workin’ on it（在干着呢）** 为独立开源项目，与任何第三方公司均无官方关联或背书关系。
+
+使用前请完整阅读 [**DISCLAIMER.md**](DISCLAIMER.md)。
