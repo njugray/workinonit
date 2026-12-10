@@ -41,8 +41,9 @@ xcrun swift build -c release --package-path "$repo_root"
 bin_dir="$(xcrun swift build -c release --show-bin-path --package-path "$repo_root")"
 
 cp "$bin_dir/WorkinOnIt" "$bundle/Contents/MacOS/WorkinOnIt"
+/usr/bin/strip -x "$bundle/Contents/MacOS/WorkinOnIt"
 
-# Precompile Metal shader library + retain .metal source fallback + bundle 2K textures
+# Precompile Metal shader library + retain .metal source fallback + bundle textures
 xcrun -sdk macosx metal -c -O2 -mmacosx-version-min=14.0 \
     "$repo_root/Sources/WorkinOnItApp/Metal/HeliosShaders.metal" \
     -o "$build_dir/HeliosShaders.air"
@@ -51,7 +52,7 @@ xcrun -sdk macosx metallib "$build_dir/HeliosShaders.air" \
 cp "$repo_root/Sources/WorkinOnItApp/Metal/HeliosShaders.metal" "$bundle/Contents/Resources/HeliosShaders.metal"
 /usr/bin/ditto "$repo_root/Resources/HeliosTextures" "$bundle/Contents/Resources/HeliosTextures"
 
-# Build macOS AppIcon.icns from master 1024x1024 transparent PNG
+# Build lean lossless Retina macOS AppIcon.icns (up to 256pt@2x = 512x512, avoiding redundant 1024px/duplicate bloat)
 icon_source="$repo_root/Resources/AppIcon/AppIcon-1024.png"
 icon_plist=""
 if [[ -f "$icon_source" ]]; then
@@ -65,8 +66,6 @@ if [[ -f "$icon_source" ]]; then
     /usr/bin/sips -z 256 256   "$icon_source" --out "$iconset_dir/icon_128x128@2x.png" >/dev/null
     /usr/bin/sips -z 256 256   "$icon_source" --out "$iconset_dir/icon_256x256.png"    >/dev/null
     /usr/bin/sips -z 512 512   "$icon_source" --out "$iconset_dir/icon_256x256@2x.png" >/dev/null
-    /usr/bin/sips -z 512 512   "$icon_source" --out "$iconset_dir/icon_512x512.png"    >/dev/null
-    cp "$icon_source" "$iconset_dir/icon_512x512@2x.png"
     /usr/bin/iconutil -c icns "$iconset_dir" -o "$bundle/Contents/Resources/AppIcon.icns"
     icon_plist="    <key>CFBundleIconFile</key>
     <string>AppIcon</string>"
