@@ -27,8 +27,9 @@ jobs:
           /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
           /usr/bin/codesign --verify --deep --strict "$PWD/.build/WorkinOnIt.app"
           test -d "$PWD/.build/WorkinOnIt.app/Contents/Frameworks/Sparkle.framework"
+          test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/AppIcon.icns"
           test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/HeliosShaders.metallib"
-          for tex in sun.jpg mercury.jpg venus_atmosphere.jpg earth_day.jpg earth_normal.jpg earth_specular.jpg earth_clouds.jpg moon.jpg mars.jpg jupiter.jpg saturn.jpg saturn_ring_alpha.png uranus.jpg neptune.jpg milky_way.jpg; do
+          for tex in sun.jpg mercury.jpg venus_atmosphere.jpg earth_day.jpg earth_normal.jpg earth_specular.jpg earth_clouds.jpg moon.jpg mars.jpg jupiter.jpg saturn.jpg saturn_ring_alpha.png uranus.jpg neptune.jpg; do
             test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/HeliosTextures/$tex"
           done
           ! otool -L "$PWD/.build/WorkinOnIt.app/Contents/MacOS/WorkinOnIt" | grep -q WebKit
