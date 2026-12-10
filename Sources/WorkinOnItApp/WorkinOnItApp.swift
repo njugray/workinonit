@@ -8,6 +8,7 @@ import WorkinOnItCore
 @MainActor
 final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    private var lastStatusBarIconState: StatusBarIconState?
     private var statusSummaryMenuItem: NSMenuItem?
     private var toggleMenuItem: NSMenuItem?
     private var updateMenuItem: NSMenuItem?
@@ -88,7 +89,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "workin’ on it")
+        item.button?.image = StatusBarIconRenderer.image(for: .idle)
         item.button?.toolTip = "workin’ on it"
 
         let menu = NSMenu()
@@ -364,6 +365,11 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             updateMenuItem?.title = "Check for Updates…"
         }
         updateMenuItem?.isEnabled = updater?.isConfigured ?? false
+        let iconState = StatusBarIconState(overallState: summary.overallState)
+        if iconState != lastStatusBarIconState {
+            lastStatusBarIconState = iconState
+            statusItem?.button?.image = StatusBarIconRenderer.image(for: iconState)
+        }
         statusItem?.button?.toolTip = usable
             ? "workin’ on it \(Self.versionDisplayString) · \(preferences.start.title)"
             : "workin’ on it \(Self.versionDisplayString) · Start shortcut unavailable"

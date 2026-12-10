@@ -51,6 +51,27 @@ xcrun -sdk macosx metallib "$build_dir/HeliosShaders.air" \
 cp "$repo_root/Sources/WorkinOnItApp/Metal/HeliosShaders.metal" "$bundle/Contents/Resources/HeliosShaders.metal"
 /usr/bin/ditto "$repo_root/Resources/HeliosTextures" "$bundle/Contents/Resources/HeliosTextures"
 
+# Build macOS AppIcon.icns from master 1024x1024 transparent PNG
+icon_source="$repo_root/Resources/AppIcon/AppIcon-1024.png"
+icon_plist=""
+if [[ -f "$icon_source" ]]; then
+    iconset_dir="$build_dir/AppIcon.iconset"
+    mkdir -p "$iconset_dir"
+    /usr/bin/sips -z 16 16     "$icon_source" --out "$iconset_dir/icon_16x16.png"      >/dev/null
+    /usr/bin/sips -z 32 32     "$icon_source" --out "$iconset_dir/icon_16x16@2x.png"   >/dev/null
+    /usr/bin/sips -z 32 32     "$icon_source" --out "$iconset_dir/icon_32x32.png"      >/dev/null
+    /usr/bin/sips -z 64 64     "$icon_source" --out "$iconset_dir/icon_32x32@2x.png"   >/dev/null
+    /usr/bin/sips -z 128 128   "$icon_source" --out "$iconset_dir/icon_128x128.png"    >/dev/null
+    /usr/bin/sips -z 256 256   "$icon_source" --out "$iconset_dir/icon_128x128@2x.png" >/dev/null
+    /usr/bin/sips -z 256 256   "$icon_source" --out "$iconset_dir/icon_256x256.png"    >/dev/null
+    /usr/bin/sips -z 512 512   "$icon_source" --out "$iconset_dir/icon_256x256@2x.png" >/dev/null
+    /usr/bin/sips -z 512 512   "$icon_source" --out "$iconset_dir/icon_512x512.png"    >/dev/null
+    cp "$icon_source" "$iconset_dir/icon_512x512@2x.png"
+    /usr/bin/iconutil -c icns "$iconset_dir" -o "$bundle/Contents/Resources/AppIcon.icns"
+    icon_plist="    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>"
+fi
+
 # Locate and embed Sparkle.framework while preserving symlinks
 sparkle_framework=""
 if [[ -d "$bin_dir/Sparkle.framework" ]]; then
@@ -89,6 +110,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>${APP_BUILD}</string>
+${icon_plist}
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

@@ -65,7 +65,7 @@ xcrun swift test
 /usr/bin/open "$PWD/.build/WorkinOnIt.app"
 ```
 
-启动后在菜单栏找到闪光图标（`✦`），即可一键开启屏保、打开 **Developer Preview…** 预览，或在 **Settings…** 中配置快捷键、主视觉显示器与锁屏文字。
+启动后在菜单栏找到 **workin’ on it** 启航轨迹图标，即可一键开启屏保、打开 **Developer Preview…** 预览，或在 **Settings…** 中配置快捷键、主视觉显示器与锁屏文字。
 
 ---
 
@@ -77,11 +77,12 @@ xcrun swift test
 ├── Sources/
 │   ├── WorkinOnItCore/                       # 会话状态机、Token 远航账本、太阳系星历、
 │   │                                         # 进程匹配器与 40+ 款纯被动只读解析器
-│   └── WorkinOnItApp/                        # 菜单栏主程序、全局快捷键、Touch ID 兜底解锁
+│   └── WorkinOnItApp/                        # 菜单栏主程序、矢量模板状态栏图标、快捷键与 Touch ID 解锁
 │       ├── Metal/                            # 纯 Metal 3D 太阳系渲染引擎、着色器与 HUD 叠层
 │       ├── PassiveAgentMonitor.swift         # 进程门控 FSEvents + SQLite/快照监听器
 │       └── ProcessLivenessWatchdog.swift     # 低开销 macOS 进程与文件句柄看门狗
 ├── Resources/
+│   ├── AppIcon/                              # 1024×1024 原生应用图标母版（构建时生成 AppIcon.icns）
 │   └── HeliosTextures/                       # 内置 2K 行星表面贴图资源
 ├── Tests/
 │   └── WorkinOnItCoreTests/                  # 核心单元测试套件

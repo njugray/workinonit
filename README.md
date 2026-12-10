@@ -65,7 +65,7 @@ xcrun swift test
 /usr/bin/open "$PWD/.build/WorkinOnIt.app"
 ```
 
-Once launched, click the sparkles icon (`✦`) in the menu bar to start the screensaver, open **Developer Preview…**, or customize shortcuts, hero display, and headline visibility in **Settings…**.
+Once launched, click the **workin’ on it** orbital icon in the menu bar to start the screensaver, open **Developer Preview…**, or customize shortcuts, hero display, and headline visibility in **Settings…**.
 
 ---
 
@@ -77,11 +77,12 @@ Once launched, click the sparkles icon (`✦`) in the menu bar to start the scre
 ├── Sources/
 │   ├── WorkinOnItCore/                       # Session tracker, Token Voyage ledger, Solar System ephemeris,
 │   │                                         # process matcher & 40+ read-only passive agent parsers
-│   └── WorkinOnItApp/                        # Menu bar app, global hotkeys, Touch ID fallback,
+│   └── WorkinOnItApp/                        # Menu bar app, custom vector status icon, global hotkeys & Touch ID
 │       ├── Metal/                            # Pure Metal 3D Solar System renderer, shaders & HUD overlay
 │       ├── PassiveAgentMonitor.swift         # Process-gated FSEvents + SQLite/snapshot observer
 │       └── ProcessLivenessWatchdog.swift     # Low-overhead macOS process & open-file watchdog
 ├── Resources/
+│   ├── AppIcon/                              # Master 1024×1024 macOS app icon (compiled to AppIcon.icns)
 │   └── HeliosTextures/                       # Bundled 2K planetary surface textures
 ├── Tests/
 │   └── WorkinOnItCoreTests/                  # Core unit test suite
