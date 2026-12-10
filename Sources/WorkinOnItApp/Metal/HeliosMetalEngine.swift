@@ -1343,6 +1343,7 @@ final class HeliosMetalEngine {
         // Agent voyage trajectories & continuous luminous trails
         for vessel in vessels {
             let isDimState = vessel.state == .waiting || vessel.state == .error
+            let isStandby = vessel.state == .idle
             if vessel.isHighlighted {
                 if vessel.loopSamples.count >= 2 {
                     let n = max(1, vessel.loopSamples.count - 1)
@@ -1370,6 +1371,40 @@ final class HeliosMetalEngine {
                             vessel.rgb,
                             fade * 0.92,
                             0.90
+                        )
+                    }
+                }
+            } else if isStandby {
+                // Detected live process without active turn: continuous subtle translucent trajectory.
+                if vessel.loopSamples.count >= 2 {
+                    let n = max(1, vessel.loopSamples.count - 1)
+                    let width: Float = vessel.isDimmed ? 0.65 : 0.85
+                    let baseAlpha: Float = vessel.isDimmed ? 0.025 : 0.085
+                    for k in 0..<n {
+                        let progress = Float(k + 1) / Float(n)
+                        append(
+                            vessel.loopSamples[k],
+                            vessel.loopSamples[k + 1],
+                            width,
+                            vessel.rgb,
+                            baseAlpha * (0.45 + 0.55 * progress),
+                            0.04
+                        )
+                    }
+                }
+                if vessel.trail.count >= 2 {
+                    let n = vessel.trail.count - 1
+                    for k in 0..<n {
+                        let frac = Float(1.0 - Double(k) / Double(n))
+                        let fade = powf(frac, 1.9)
+                        let alpha = fade * (vessel.isDimmed ? 0.05 : 0.16)
+                        append(
+                            vessel.trail[k],
+                            vessel.trail[k + 1],
+                            0.40 + 0.75 * fade,
+                            vessel.rgb,
+                            alpha,
+                            0.08
                         )
                     }
                 }
@@ -1426,6 +1461,9 @@ final class HeliosMetalEngine {
             } else if v.isDimmed {
                 sizePx = 8.0
                 pulse = 0.16
+            } else if v.state == .idle {
+                sizePx = 7.6
+                pulse = 0.20 + 0.06 * breath
             } else {
                 sizePx = isWorking ? 11.0 : 9.5
                 pulse = isWorking ? (0.65 + 0.35 * breath) : (v.state == .waiting || v.state == .error ? 0.45 : 0.25)

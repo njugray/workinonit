@@ -1079,6 +1079,86 @@ public enum AgentVesselMath {
             }
         }
 
+        // Emit standby translucent vessels for detected live agent processes with no active session yet.
+        let standbyTools = snapshot.liveProcessTools
+            .filter { tool in !result.contains(where: { $0.tool == tool }) }
+            .sorted { sortRank($0) < sortRank($1) }
+
+        for (extraIdx, tool) in standbyTools.enumerated() where result.count < 15 {
+            let slotIndex = (ordered.count + extraIdx) % AgentVesselSlot.slots.count
+            let slot = AgentVesselSlot.slots[slotIndex]
+            let isHighlighted = (highlightedTool == tool)
+            let isDimmed = (highlightedTool != nil && !isHighlighted)
+            let ship = voyageByTool[tool]
+            let distanceMeters = ship?.distanceMeters ?? 0
+            let label = singleWordLabel(for: tool, displayName: ship?.displayName ?? tool.defaultDisplayName)
+            let rgb = linearColor(for: tool)
+
+            if distanceMeters > 0 {
+                let flightPath = VoyageTrajectoryMath.sampleFlightPath(
+                    tool: tool,
+                    distanceMeters: distanceMeters,
+                    earth: earth,
+                    layout: layout,
+                    sampleCount: 64
+                )
+                let tip = flightPath.last ?? earth.position
+                let trail = Array(flightPath.suffix(12).reversed())
+                result.append(AgentVesselPose(
+                    tool: tool,
+                    label: label,
+                    state: .idle,
+                    rgb: rgb,
+                    position: tip,
+                    trail: trail,
+                    loopSamples: flightPath,
+                    distanceMeters: distanceMeters,
+                    isHighlighted: isHighlighted,
+                    isDimmed: isDimmed
+                ))
+            } else {
+                let homePlanet = planets[slot.homePlanet.rawValue]
+                let loop = ClosedLoop(
+                    homePlanet: homePlanet,
+                    beltRadius: layout.beltRadius,
+                    beltAngleOffsetRad: slot.beltAngleOffsetRad
+                )
+                let segs = 64
+                var loopSamples: [SIMD3<Float>] = []
+                loopSamples.reserveCapacity(segs + 1)
+                for k in 0...segs {
+                    loopSamples.append(loop.sample(Double(k) / Double(segs)))
+                }
+                let ang = wallSec * 0.10 + slot.cycleOffset * Double.pi * 2.0
+                let pos = SIMD3<Float>(
+                    Float(loop.hx + cos(ang) * loop.homeDockR),
+                    0,
+                    Float(loop.hz + sin(ang) * loop.homeDockR)
+                )
+                var trail: [SIMD3<Float>] = []
+                for k in 0...8 {
+                    let a = ang - Double(k) * 0.055
+                    trail.append(SIMD3<Float>(
+                        Float(loop.hx + cos(a) * loop.homeDockR),
+                        0,
+                        Float(loop.hz + sin(a) * loop.homeDockR)
+                    ))
+                }
+                result.append(AgentVesselPose(
+                    tool: tool,
+                    label: label,
+                    state: .idle,
+                    rgb: rgb,
+                    position: pos,
+                    trail: trail,
+                    loopSamples: loopSamples,
+                    distanceMeters: 0,
+                    isHighlighted: isHighlighted,
+                    isDimmed: isDimmed
+                ))
+            }
+        }
+
         if let targetTool = highlightedTool,
            !result.contains(where: { $0.tool == targetTool }),
            let ship = voyageByTool[targetTool],
@@ -1170,15 +1250,17 @@ public enum VoyageTrajectoryMath {
     ) -> [SIMD3<Float>] {
         let rank = AgentVesselMath.sortRank(tool)
         let lane = Double(rank)
-        let departureOffsetRad = ((lane * 0.61803398875).truncatingRemainder(dividingBy: 1.0) - 0.5) * 0.42
+        // Lane offset separates departure azimuth & inclination only — never distorts arc length!
+        let departureOffsetRad = ((lane * 0.61803398875).truncatingRemainder(dividingBy: 1.0) - 0.5) * 0.24
         let inclinationSign: Double = (rank % 2 == 0) ? 1.0 : -1.0
-        let inclinationAmp = Float((0.022 + Double(rank % 4) * 0.011) * inclinationSign)
+        let inclinationAmp = Float((0.018 + Double(rank % 4) * 0.009) * inclinationSign)
 
         let r0 = Double(earth.orbitRadius) + Double(earth.visualRadius) * 1.15
-        let theta0 = earth.longitudeRad + departureOffsetRad * 0.18
+        let theta0 = earth.longitudeRad + departureOffsetRad
         let rEnd = Double(targetHeliocentricRadius(distanceMeters: distanceMeters, layout: layout))
         let reachFrac = min(1.0, max(0.0, (rEnd - r0) / max(Double(layout.kuiperRadius) - r0, 0.2)))
-        let totalSweep = 0.42 + 1.38 * pow(reachFrac, 0.85) + departureOffsetRad
+        // Strictly monotonic angular sweep depending ONLY on voyage distance so shorter distance never looks farther.
+        let totalSweep = 0.08 + 1.48 * pow(reachFrac, 0.85)
 
         let steps = max(2, sampleCount)
         var samples: [SIMD3<Float>] = []
@@ -1190,7 +1272,7 @@ public enum VoyageTrajectoryMath {
             let rBlend = 0.35 * u + 0.65 * rEase
             let r = Float(r0 + (rEnd - r0) * rBlend)
             let theta = theta0 + totalSweep * pow(u, 0.92)
-            let y = Float(sin(u * Double.pi)) * inclinationAmp * Float(0.55 + 0.45 * reachFrac)
+            let y = Float(sin(u * Double.pi)) * inclinationAmp * Float(0.45 + 0.55 * reachFrac)
             samples.append(SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: theta, yOffset: y))
         }
         return samples

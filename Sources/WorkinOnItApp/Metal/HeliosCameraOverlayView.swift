@@ -219,6 +219,9 @@ final class HeliosCameraOverlayView: NSView {
             } else if item.isDimmed {
                 dotAlpha = 0.25
                 textAlpha = 0.24
+            } else if item.state == .idle {
+                dotAlpha = 0.36
+                textAlpha = 0.42
             } else {
                 dotAlpha = item.state == .completed ? 0.55 : 0.85
                 textAlpha = (item.state == .waiting || item.state == .error) ? 0.82 : 0.72

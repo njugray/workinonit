@@ -32,45 +32,88 @@ public enum AntigravityConversationDBReader {
         guard let db = ReadOnlySQLiteDatabase(path: dbURL.path) else { return nil }
         let rows = db.query("SELECT idx, step_type, status FROM steps ORDER BY idx DESC LIMIT 1;")
         guard let latest = rows.first,
-              let idx = latest.int64("idx"),
-              let stepType = latest.int64("step_type"),
-              let status = latest.int64("status")
+              let idx = latest.int64("idx")
         else { return nil }
 
         let kind: RawEventKind?
-        switch status {
-        case 9: // WAITING
-            kind = .waitingApproval(nil)
-        case 7: // ERROR
-            kind = .turnFailed(.failed)
-        case 6, 12: // CANCELED, INTERRUPTED
-            kind = .turnFailed(.interrupted)
-        case 2: // RUNNING
-            switch stepType {
-            case 23: // CHECKPOINT
-                kind = .compacting
-            case 132: // GENERIC (tool execution step)
-                kind = .toolStarted(.other)
-            default:
-                kind = .turnStarted
-            }
-        case 1: // PENDING
-            kind = .turnStarted
-        case 3: // DONE
-            switch stepType {
-            case 17: // ERROR_MESSAGE
+        let sigStep: String
+        let sigStatus: String
+
+        if let stepType = latest.int64("step_type"),
+           let status = latest.int64("status") {
+            sigStep = "\(stepType)"
+            sigStatus = "\(status)"
+            switch status {
+            case 9: // WAITING
+                kind = .waitingApproval(nil)
+            case 7: // ERROR
                 kind = .turnFailed(.failed)
-            case 15: // PLANNER_RESPONSE
-                kind = .turnCompleted
-            case 132: // GENERIC tool finished
-                kind = .toolCompleted
-            case 14: // USER_INPUT persisted
+            case 6, 12: // CANCELED, INTERRUPTED
+                kind = .turnFailed(.interrupted)
+            case 2: // RUNNING
+                switch stepType {
+                case 23: // CHECKPOINT
+                    kind = .compacting
+                case 132: // GENERIC (tool execution step)
+                    kind = .toolStarted(.other)
+                default:
+                    kind = .turnStarted
+                }
+            case 1: // PENDING
                 kind = .turnStarted
+            case 3: // DONE
+                switch stepType {
+                case 17: // ERROR_MESSAGE
+                    kind = .turnFailed(.failed)
+                case 15: // PLANNER_RESPONSE
+                    kind = .turnCompleted
+                case 132: // GENERIC tool finished
+                    kind = .toolCompleted
+                case 14: // USER_INPUT persisted
+                    kind = .turnStarted
+                default:
+                    kind = nil
+                }
             default:
-                kind = nil
+                kind = stepType == 17 ? .turnFailed(.failed) : nil
             }
-        default:
-            kind = stepType == 17 ? .turnFailed(.failed) : nil
+        } else if let rawStatus = latest.string("status")?.uppercased() {
+            let rawStep = latest.string("step_type")?.uppercased() ?? ""
+            sigStep = rawStep
+            sigStatus = rawStatus
+            if rawStatus.contains("WAITING") {
+                kind = .waitingApproval(nil)
+            } else if rawStatus.contains("ERROR") || rawStatus.contains("FAILED") {
+                kind = .turnFailed(.failed)
+            } else if rawStatus.contains("CANCEL") || rawStatus.contains("INTERRUPT") {
+                kind = .turnFailed(.interrupted)
+            } else if rawStatus.contains("RUNNING") {
+                if rawStep.contains("CHECKPOINT") {
+                    kind = .compacting
+                } else if rawStep.contains("GENERIC") || rawStep.contains("TOOL") {
+                    kind = .toolStarted(.other)
+                } else {
+                    kind = .turnStarted
+                }
+            } else if rawStatus.contains("PENDING") {
+                kind = .turnStarted
+            } else if rawStatus.contains("DONE") || rawStatus.contains("COMPLETE") {
+                if rawStep.contains("ERROR") {
+                    kind = .turnFailed(.failed)
+                } else if rawStep.contains("PLANNER_RESPONSE") {
+                    kind = .turnCompleted
+                } else if rawStep.contains("GENERIC") || rawStep.contains("TOOL") {
+                    kind = .toolCompleted
+                } else if rawStep.contains("USER_INPUT") {
+                    kind = .turnStarted
+                } else {
+                    kind = nil
+                }
+            } else {
+                kind = rawStep.contains("ERROR") ? .turnFailed(.failed) : nil
+            }
+        } else {
+            return nil
         }
 
         guard let resolvedKind = kind else { return nil }
@@ -86,7 +129,7 @@ public enum AntigravityConversationDBReader {
         )
         return SQLiteSessionObservation(
             event: event,
-            signature: "agy:\(idx):\(stepType):\(status)",
+            signature: "agy:\(idx):\(sigStep):\(sigStatus)",
             ownerPID: nil
         )
     }

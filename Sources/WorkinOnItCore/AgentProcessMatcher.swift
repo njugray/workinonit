@@ -54,8 +54,8 @@ public enum AgentProcessMatcher {
             return []
         }
 
-        // Inspect at most the first 6 arguments (executable + script/subcommand flags), avoiding deep user prompts.
-        let inspectedArgs = Array(process.arguments.prefix(6)).map { $0.lowercased() }
+        // Inspect at most the first 12 arguments (executable + script/subcommand flags), avoiding deep user prompts.
+        let inspectedArgs = Array(process.arguments.prefix(12)).map { $0.lowercased() }
         let argsJoined = inspectedArgs.joined(separator: " ")
 
         if name == "jcode", inspectedArgs.contains("menubar") {
@@ -71,10 +71,19 @@ public enum AgentProcessMatcher {
         if name == "codex" || path.contains("/codex.app/") || path.hasSuffix("/codex") {
             matched.insert(.codex)
         }
-        if name == "agy" || name.contains("antigravity") || path.contains("antigravity") {
+        if name == "agy" || name.hasPrefix("agy-") || name.hasPrefix("agy_")
+            || name.contains("antigravity") || name.contains("jetski")
+            || path.contains("antigravity") || path.contains("/agy") || path.contains("jetski") {
             matched.insert(.antigravity)
-        } else if name.contains("language_server"), path.contains("gemini") || path.contains("antigravity") {
-            matched.insert(.antigravity)
+        } else if name.contains("language_server") {
+            let combined = "\(path) \(argsJoined)"
+            let isWindsurfLS = combined.contains("windsurf") || combined.contains("codeium")
+            if !isWindsurfLS,
+               combined.contains("gemini") || combined.contains("antigravity")
+                || combined.contains("agy") || combined.contains("jetski")
+                || combined.contains("google") || combined.contains("cascade") {
+                matched.insert(.antigravity)
+            }
         }
         if name == "cursor-agent" || name == "agent" || path.contains("/cursor.app/") || path.contains("/cursor-agent/") {
             matched.insert(.cursor)
@@ -233,7 +242,8 @@ public enum AgentProcessMatcher {
         if hasToken(["@openai/codex"]) || hasCommandStem(["codex"]) {
             matched.insert(.codex)
         }
-        if hasToken(["antigravity", "language_server"]) || hasCommandStem(["agy"]) {
+        if hasToken(["antigravity", "agy-cli", "agy_cli", "/agy", "jetski", "language_server"])
+            || hasCommandStem(["agy", "agy-cli", "antigravity", "antigravity-cli", "jetski"]) {
             matched.insert(.antigravity)
         }
         if hasToken(["cursor-agent"]) {

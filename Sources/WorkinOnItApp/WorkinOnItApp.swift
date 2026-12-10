@@ -19,9 +19,11 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private var settingsWindow: SaverSettingsWindow?
     private var previewWindow: PreviewWindow?
     private var hotKey: (handle: EventHotKeyRef, id: UInt32)?
+    private var exitHotKey: (handle: EventHotKeyRef, id: UInt32)?
     private var hotKeyHandler: EventHandlerRef?
     private var nextHotKeyID: UInt32 = 0
     private var hotKeyIsDown = false
+    private var exitHotKeyIsDown = false
     private var keyMonitor: Any?
     private var mouseMonitor: Any?
     private var cursorHideTask: Task<Void, Never>?
@@ -128,7 +130,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         updateMenuItem = checkUpdates
 
         if installHotKeyHandler() {
-            hotKey = registerStartShortcut(preferences.start)
+            hotKey = registerGlobalShortcut(preferences.start)
         }
         updateMenu()
 
@@ -171,17 +173,25 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
                     MemoryLayout<EventHotKeyID>.size, nil, &identifier
                 )
                 let app = Unmanaged<WorkinOnItApp>.fromOpaque(context).takeUnretainedValue()
-                guard status == noErr, identifier.signature == 0x4E4A5356,
-                      app.hotKey?.id == identifier.id
-                else { return OSStatus(eventNotHandledErr) }
-                app.handleGlobalKey(isDown: GetEventKind(event) == UInt32(kEventHotKeyPressed))
-                return noErr
+                guard status == noErr, identifier.signature == 0x4E4A5356 else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                let isDown = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+                if app.hotKey?.id == identifier.id {
+                    app.handleGlobalStartKey(isDown: isDown)
+                    return noErr
+                }
+                if app.exitHotKey?.id == identifier.id {
+                    app.handleGlobalExitKey(isDown: isDown)
+                    return noErr
+                }
+                return OSStatus(eventNotHandledErr)
             }
         }, events.count, events, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
         return result == noErr
     }
 
-    private func registerStartShortcut(_ shortcut: SaverShortcut) -> (handle: EventHotKeyRef, id: UInt32)? {
+    private func registerGlobalShortcut(_ shortcut: SaverShortcut) -> (handle: EventHotKeyRef, id: UInt32)? {
         nextHotKeyID &+= 1
         let identifier = EventHotKeyID(signature: 0x4E4A5356, id: nextHotKeyID)
         var handle: EventHotKeyRef?
@@ -192,7 +202,21 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         return (handle, identifier.id)
     }
 
-    private func handleGlobalKey(isDown: Bool) {
+    private func registerExitShortcutIfNeeded() {
+        unregisterExitShortcut()
+        guard isShowing, hotKeyHandler != nil, preferences.exit != preferences.start else { return }
+        exitHotKey = registerGlobalShortcut(preferences.exit)
+    }
+
+    private func unregisterExitShortcut() {
+        if let exitHotKey {
+            UnregisterEventHotKey(exitHotKey.handle)
+            self.exitHotKey = nil
+        }
+        exitHotKeyIsDown = false
+    }
+
+    private func handleGlobalStartKey(isDown: Bool) {
         if isDown {
             hotKeyIsDown = true
             return
@@ -202,6 +226,18 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         if settingsWindow?.capture(preferences.start) == true { return }
         if !isShowing || preferences.exit == preferences.start {
             toggleCover()
+        }
+    }
+
+    private func handleGlobalExitKey(isDown: Bool) {
+        if isDown {
+            exitHotKeyIsDown = true
+            return
+        }
+        guard exitHotKeyIsDown else { return }
+        exitHotKeyIsDown = false
+        if isShowing {
+            dismiss(restoreFocus: true)
         }
     }
 
@@ -215,6 +251,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         let shortcut = SaverShortcut(event: event)
         if !event.isARepeat, settingsWindow?.capture(shortcut) == true { return true }
         guard isShowing, shortcut == preferences.exit,
+              exitHotKey == nil,
               hotKey == nil || preferences.exit != preferences.start
         else { return false }
         pendingExitKey = event.keyCode
@@ -263,19 +300,23 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
 
     private func applyPreferences(_ candidate: SaverPreferences) -> String? {
         if candidate.start != preferences.start {
-            guard hotKeyHandler != nil, let replacement = registerStartShortcut(candidate.start) else {
+            guard hotKeyHandler != nil, let replacement = registerGlobalShortcut(candidate.start) else {
                 return "macOS could not register this start shortcut. Please try another combination."
             }
             if let hotKey { UnregisterEventHotKey(hotKey.handle) }
             hotKey = replacement
             hotKeyIsDown = false
         } else if hotKey == nil, hotKeyHandler != nil {
-            hotKey = registerStartShortcut(candidate.start)
+            hotKey = registerGlobalShortcut(candidate.start)
         }
+        let exitChanged = candidate.exit != preferences.exit || candidate.start != preferences.start
         let heroChanged = candidate.preferredHeroDisplayID != preferences.preferredHeroDisplayID
         let themeChanged = candidate.themePreferences != preferences.themePreferences
         preferences = candidate
         preferences.save()
+        if exitChanged, isShowing {
+            registerExitShortcutIfNeeded()
+        }
         updateMenu()
         if heroChanged {
             previewWindow?.handleScreensChanged()
@@ -297,7 +338,12 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         case .noSource:
             statusSummaryMenuItem?.title = "Agents: Passive mode (no logs yet)"
         case .idle:
-            statusSummaryMenuItem?.title = "Agents: Idle"
+            if !latestSnapshot.liveProcessTools.isEmpty {
+                let count = latestSnapshot.liveProcessTools.count
+                statusSummaryMenuItem?.title = "Agents: Idle (\(count) running)"
+            } else {
+                statusSummaryMenuItem?.title = "Agents: Idle"
+            }
         case .working:
             statusSummaryMenuItem?.title = "Agents: \(summary.counts.working) working"
         case .waiting:
@@ -337,6 +383,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
             previousApplication = front
         }
         isShowing = true
+        registerExitShortcutIfNeeded()
         appNapActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "workin’ on it screensaver is active"
@@ -551,6 +598,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private func dismiss(restoreFocus: Bool) {
         guard isShowing else { return }
         isShowing = false
+        unregisterExitShortcut()
         cancelBiometricUnlock()
         cursorHideTask?.cancel()
         cursorHideTask = nil
@@ -601,10 +649,13 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        if isAuthenticatingUnlock || ProcessInfo.processInfo.systemUptime < unlockResignGraceUntil {
-            return
-        }
-        dismiss(restoreFocus: false)
+        // Do NOT dismiss the screensaver when macOS transiently shifts focus away
+        // (e.g., Cmd+Shift+4/5 screencaptureui, third-party screenshot tools, or system notifications).
+        // Because WorkinOnIt is an .accessory app, macOS restores focus to the last .regular app
+        // once a screenshot finishes, which would otherwise immediately exit the screensaver.
+        // Exit remains guaranteed via the temporary global exit hotkey, Touch ID / password unlock,
+        // menubar toggle, display sleep, or fast-user-switch session resign.
+        _ = notification
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -614,6 +665,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        unregisterExitShortcut()
         if let hotKey { UnregisterEventHotKey(hotKey.handle) }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
     }

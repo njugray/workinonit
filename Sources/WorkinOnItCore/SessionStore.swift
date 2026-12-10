@@ -125,6 +125,7 @@ public struct SessionTracker: Sendable {
     private var records: [CanonicalSessionKey: Record] = [:]
     private var sources: CollectorSourcesStatus
     private var voyageSnapshot: VoyageSnapshot = .empty
+    private var liveProcessTools: [AgentToolKind] = []
     private var privacyLevel: PrivacyLevel
     private var revision: UInt64 = 0
 
@@ -160,6 +161,13 @@ public struct SessionTracker: Sendable {
     public mutating func setVoyage(_ voyage: VoyageSnapshot) {
         guard voyageSnapshot != voyage else { return }
         voyageSnapshot = voyage
+        revision &+= 1
+    }
+
+    public mutating func setLiveProcessTools(_ tools: [AgentToolKind]) {
+        let normalized = Array(Set(tools)).sorted { $0.rawValue < $1.rawValue }
+        guard liveProcessTools != normalized else { return }
+        liveProcessTools = normalized
         revision &+= 1
     }
 
@@ -379,7 +387,7 @@ public struct SessionTracker: Sendable {
             overall = .working
         } else if completed > 0 {
             overall = .completed
-        } else if sources.hasConfiguredSource || !sessionSnapshots.isEmpty {
+        } else if sources.hasConfiguredSource || !sessionSnapshots.isEmpty || !liveProcessTools.isEmpty {
             overall = .idle
         } else {
             overall = .noSource
@@ -406,7 +414,8 @@ public struct SessionTracker: Sendable {
             summary: summary,
             sources: sources,
             sessions: sessionSnapshots,
-            voyage: voyageSnapshot
+            voyage: voyageSnapshot,
+            liveProcessTools: liveProcessTools
         )
     }
 

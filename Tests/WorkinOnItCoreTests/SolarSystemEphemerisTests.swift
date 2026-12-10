@@ -139,4 +139,88 @@ final class SolarSystemEphemerisTests: XCTestCase {
             XCTAssertLessThan(simd_distance(dMinus, dPlus), 0.05, "C1 continuity failed at \(b)")
         }
     }
+
+    func testVoyageFlightPathStrictlyMonotonicWithDistance() {
+        let states = SolarSystemEphemeris.planetStates(
+            at: Date(timeIntervalSince1970: 1796745600),
+            animTime: 25.0,
+            isMultiDisplay: false
+        )
+        let earth = states[PlanetBodyID.earth.rawValue]
+        let layout = SolarSystemLayout.singleDisplay
+
+        // Exact user-reported pair: OMP (6,074 km) vs Codex (276,708 km)
+        let ompPath = VoyageTrajectoryMath.sampleFlightPath(
+            tool: .omp,
+            distanceMeters: 6_074_000,
+            earth: earth,
+            layout: layout,
+            sampleCount: 40
+        )
+        let codexPath = VoyageTrajectoryMath.sampleFlightPath(
+            tool: .codex,
+            distanceMeters: 276_708_000,
+            earth: earth,
+            layout: layout,
+            sampleCount: 40
+        )
+
+        func arcLength(_ pts: [SIMD3<Float>]) -> Float {
+            zip(pts, pts.dropFirst()).reduce(0) { $0 + simd_distance($1.0, $1.1) }
+        }
+        func helioRadius(_ p: SIMD3<Float>) -> Float {
+            hypot(p.x, p.z)
+        }
+
+        XCTAssertGreaterThan(
+            arcLength(codexPath),
+            arcLength(ompPath),
+            "Codex (276,708 km) must have strictly longer rendered trajectory than OMP (6,074 km)"
+        )
+        XCTAssertGreaterThan(
+            helioRadius(codexPath.last!),
+            helioRadius(ompPath.last!),
+            "Codex (276,708 km) must reach strictly greater heliocentric radius than OMP (6,074 km)"
+        )
+    }
+
+    func testStandbyVesselsRenderedForLiveIdleProcesses() {
+        let now = Date(timeIntervalSince1970: 1796745600)
+        let states = SolarSystemEphemeris.planetStates(at: now, animTime: 10.0, isMultiDisplay: false)
+
+        // Two live processes with NO active sessions:
+        // - antigravity has 0 prior voyage distance (docking standby loop)
+        // - codex has 50,000 km prior voyage distance (standby voyage arc)
+        let voyage = VoyageSnapshot(
+            ships: [
+                VoyageShipSnapshot(
+                    tool: .codex,
+                    totalTokens: 50_000_000,
+                    lastBurnAt: now
+                )
+            ]
+        )
+        let snapshot = AgentStatusSnapshot.empty(
+            revision: 1,
+            at: now,
+            sources: CollectorSourcesStatus(hasConfiguredSource: true, items: []),
+            voyage: voyage,
+            liveProcessTools: [.antigravity, .codex]
+        )
+
+        let vessels = AgentVesselMath.activeVessels(
+            snapshot: snapshot,
+            planets: states,
+            layout: .singleDisplay,
+            wallSec: 10.0
+        )
+
+        XCTAssertEqual(vessels.count, 2)
+        let byTool = Dictionary(uniqueKeysWithValues: vessels.map { ($0.tool, $0) })
+        XCTAssertEqual(byTool[.antigravity]?.state, .idle)
+        XCTAssertEqual(byTool[.antigravity]?.distanceMeters, 0)
+        XCTAssertEqual(byTool[.codex]?.state, .idle)
+        XCTAssertEqual(byTool[.codex]?.distanceMeters, 50_000_000)
+        XCTAssertGreaterThan(byTool[.codex]?.loopSamples.count ?? 0, 2)
+    }
 }

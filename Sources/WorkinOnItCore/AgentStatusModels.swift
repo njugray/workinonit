@@ -11,6 +11,7 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
     public let sources: CollectorSourcesStatus
     public let sessions: [AgentSessionSnapshot]
     public let voyage: VoyageSnapshot
+    public let liveProcessTools: [AgentToolKind]
 
     public init(
         schemaVersion: Int = Self.currentSchemaVersion,
@@ -20,7 +21,8 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
         summary: StatusSummary,
         sources: CollectorSourcesStatus,
         sessions: [AgentSessionSnapshot],
-        voyage: VoyageSnapshot = .empty
+        voyage: VoyageSnapshot = .empty,
+        liveProcessTools: [AgentToolKind] = []
     ) {
         self.schemaVersion = schemaVersion
         self.revision = revision
@@ -30,6 +32,7 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
         self.sources = sources
         self.sessions = sessions
         self.voyage = voyage
+        self.liveProcessTools = liveProcessTools
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -41,6 +44,7 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
         case sources
         case sessions
         case voyage
+        case liveProcessTools
     }
 
     public init(from decoder: any Decoder) throws {
@@ -53,6 +57,7 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
         self.sources = try container.decode(CollectorSourcesStatus.self, forKey: .sources)
         self.sessions = try container.decode([AgentSessionSnapshot].self, forKey: .sessions)
         self.voyage = try container.decodeIfPresent(VoyageSnapshot.self, forKey: .voyage) ?? .empty
+        self.liveProcessTools = try container.decodeIfPresent([AgentToolKind].self, forKey: .liveProcessTools) ?? []
     }
 
     public static func empty(
@@ -60,9 +65,10 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
         at date: Date = .now,
         privacyLevel: PrivacyLevel = .strict,
         sources: CollectorSourcesStatus = CollectorSourcesStatus(hasConfiguredSource: false, items: []),
-        voyage: VoyageSnapshot = .empty
+        voyage: VoyageSnapshot = .empty,
+        liveProcessTools: [AgentToolKind] = []
     ) -> AgentStatusSnapshot {
-        let overall: OverallStatus = sources.hasConfiguredSource ? .idle : .noSource
+        let overall: OverallStatus = (sources.hasConfiguredSource || !liveProcessTools.isEmpty) ? .idle : .noSource
         return AgentStatusSnapshot(
             revision: revision,
             updatedAt: date,
@@ -77,7 +83,8 @@ public struct AgentStatusSnapshot: Codable, Sendable, Equatable {
             ),
             sources: sources,
             sessions: [],
-            voyage: voyage
+            voyage: voyage,
+            liveProcessTools: liveProcessTools
         )
     }
 }

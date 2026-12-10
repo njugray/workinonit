@@ -158,4 +158,69 @@ final class AgentProcessMatcherTests: XCTestCase {
         XCTAssertTrue(r5.activeMonitoredTools.isEmpty)
         XCTAssertEqual(r5.newlyExpiredTools, [.codex])
     }
+
+    func testAntigravityAndAgyCLIMatching() {
+        // Direct agy / agy-cli / jetski binaries
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 301,
+                executableName: "agy",
+                executablePath: "/usr/local/bin/agy",
+                arguments: ["agy"]
+            )),
+            [.antigravity]
+        )
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 302,
+                executableName: "agy-cli",
+                executablePath: "/opt/homebrew/bin/agy-cli",
+                arguments: ["agy-cli", "chat"]
+            )),
+            [.antigravity]
+        )
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 303,
+                executableName: "jetski",
+                executablePath: "/Users/gray/.local/bin/jetski",
+                arguments: ["jetski"]
+            )),
+            [.antigravity]
+        )
+        // language_server_macos_arm launched by agy cli with --app_data_dir antigravity-cli
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 304,
+                executableName: "language_server_macos_arm",
+                executablePath: "/Users/gray/.cache/cli/bin/language_server_macos_arm",
+                arguments: [
+                    "language_server_macos_arm",
+                    "--enable_lsp",
+                    "--app_data_dir", "antigravity-cli",
+                    "--csrf_token", "abc"
+                ]
+            )),
+            [.antigravity]
+        )
+        // Node wrapper launching agy-cli
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 305,
+                executableName: "node",
+                executablePath: "/opt/homebrew/bin/node",
+                arguments: ["node", "/Users/gray/.npm-global/lib/node_modules/agy-cli/dist/index.js"]
+            )),
+            [.antigravity]
+        )
+        // Windsurf / Codeium language_server must NOT match Antigravity
+        XCTAssertTrue(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 306,
+                executableName: "language_server_macos_arm",
+                executablePath: "/Applications/Windsurf.app/Contents/Resources/app/extensions/windsurf/bin/language_server_macos_arm",
+                arguments: ["language_server_macos_arm", "--app_data_dir", "windsurf"]
+            )).isEmpty
+        )
+    }
 }

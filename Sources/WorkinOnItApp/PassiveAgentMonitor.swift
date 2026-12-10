@@ -165,6 +165,7 @@ actor PassiveAgentMonitor {
                 ?? home.appendingPathComponent(".gemini", isDirectory: true)
             let agyEntries: [(String, AgentSurface)] = [
                 ("antigravity-cli", .cli),
+                ("jetski", .cli),
                 ("antigravity", .desktop),
                 ("antigravity-ide", .ide),
             ]
@@ -527,6 +528,7 @@ actor PassiveAgentMonitor {
 
         let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
         let gate = activationGate.update(liveTools: liveTools, now: now)
+        tracker.setLiveProcessTools(Array(gate.liveTools))
         updateFSEventsWatcher(for: gate.activeMonitoredTools)
 
         if !gate.activeMonitoredTools.isEmpty {
@@ -554,6 +556,7 @@ actor PassiveAgentMonitor {
         watcher?.stop()
         watcher = nil
         activationGate.reset()
+        tracker.setLiveProcessTools([])
         flushVoyageLedgerIfNeeded()
         loopbackSession.invalidateAndCancel()
     }
@@ -564,6 +567,7 @@ actor PassiveAgentMonitor {
 
         let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
         let gate = activationGate.update(liveTools: liveTools, now: now)
+        tracker.setLiveProcessTools(Array(gate.liveTools))
 
         if !gate.newlyActivatedTools.isEmpty
             || now.timeIntervalSince(lastConfiguredSourcesRefreshAt) >= Self.configuredSourcesRefreshInterval {
@@ -2316,20 +2320,35 @@ actor PassiveAgentMonitor {
 
     private func findRecentAntigravityTranscripts(in brainRoot: URL, since cutoff: Date) -> [URL] {
         let fm = FileManager.default
-        guard let conversations = try? fm.contentsOfDirectory(
+        guard fm.fileExists(atPath: brainRoot.path) else { return [] }
+        let rootDepth = brainRoot.resolvingSymlinksInPath().standardizedFileURL.pathComponents.count
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .contentModificationDateKey]
+        guard let enumerator = fm.enumerator(
             at: brainRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
+            includingPropertiesForKeys: keys,
+            options: []
         ) else { return [] }
 
         var results: [URL] = []
-        for convDir in conversations {
-            let transcript = convDir
-                .appendingPathComponent(".system_generated/logs/transcript.jsonl")
-                .resolvingSymlinksInPath()
-                .standardizedFileURL
-            guard let modified = modificationDate(of: transcript), modified >= cutoff else { continue }
-            results.append(transcript)
+        let maxDepth = 7
+        for case let item as URL in enumerator {
+            let standardized = item.resolvingSymlinksInPath().standardizedFileURL
+            if AntigravityTranscriptParser.isBackupPath(standardized) {
+                enumerator.skipDescendants()
+                continue
+            }
+            let depth = standardized.pathComponents.count - rootDepth
+            if depth > maxDepth {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard standardized.lastPathComponent == "transcript.jsonl" else { continue }
+            guard let values = try? item.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate,
+                  modified >= cutoff
+            else { continue }
+            results.append(standardized)
         }
         return results
     }

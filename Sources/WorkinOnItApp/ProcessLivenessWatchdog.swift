@@ -76,7 +76,7 @@ enum ProcessLivenessWatchdog {
 
             let lowerName = effectiveName.lowercased()
             let needsArgs = shouldInspectArguments(executableName: lowerName, executablePath: execPath.lowercased())
-            let args = needsArgs ? readProcessArguments(pid: pid, maxArgs: 6) : []
+            let args = needsArgs ? readProcessArguments(pid: pid, maxArgs: 12) : []
 
             let cmd = ProcessCommandLine(
                 pid: pid,
@@ -179,7 +179,12 @@ enum ProcessLivenessWatchdog {
     }
 
     private static func shouldInspectArguments(executableName: String, executablePath: String) -> Bool {
-        if executableName == "acli" || executableName == "jcode" {
+        if executableName == "acli"
+            || executableName == "jcode"
+            || executableName.contains("language_server")
+            || executableName.contains("agy")
+            || executableName.contains("jetski")
+            || executableName.contains("antigravity") {
             return true
         }
         switch executableName {

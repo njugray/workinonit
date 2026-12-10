@@ -690,8 +690,15 @@ public enum CodexRolloutParser {
 
 public enum AntigravityTranscriptParser {
     public static func conversationID(from transcriptURL: URL) -> String? {
-        // .../brain/<conversation-id>/.system_generated/logs/transcript.jsonl
+        // Supports both flat:   .../brain/<conversation-id>/.system_generated/logs/transcript.jsonl
+        // and nested layouts:   .../brain/<ns>/.../<conversation-id>/.system_generated/logs/transcript.jsonl
         let components = transcriptURL.standardizedFileURL.pathComponents
+        if let sysIdx = components.firstIndex(of: ".system_generated"), sysIdx > 0 {
+            let candidate = components[sysIdx - 1]
+            if !candidate.isEmpty, candidate != "brain", candidate != "/" {
+                return candidate
+            }
+        }
         if let idx = components.firstIndex(of: "brain"), idx + 1 < components.count {
             let candidate = components[idx + 1]
             if !candidate.isEmpty, candidate != ".system_generated" {
