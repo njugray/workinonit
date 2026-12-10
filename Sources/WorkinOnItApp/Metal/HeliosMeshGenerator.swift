@@ -299,7 +299,7 @@ enum HeliosMeshGenerator {
         return HeliosIndexedMesh(vertexBuffer: vb, indexBuffer: ib, indexCount: indices.count, indexType: .uint16)
     }
 
-    static func makeStarInstances(device: MTLDevice, count: Int = 14_000) -> (buffer: MTLBuffer, count: Int)? {
+    static func makeStarInstances(device: MTLDevice, count: Int = 9_000) -> (buffer: MTLBuffer, count: Int)? {
         var rng = DeterministicRNG(seed: 0x48454C494F535F53)
         var stars: [StarInstance] = []
         stars.reserveCapacity(count)

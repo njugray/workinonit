@@ -300,6 +300,7 @@ final class HeliosMetalEngine {
     // Loaded 2K NASA/SSS Textures
     private var planetAlbedoTextures: [MTLTexture?] = []
     private var sunTexture: MTLTexture?
+    private var milkyWayCubeTexture: MTLTexture?
     private var earthNormalTexture: MTLTexture?
     private var earthSpecularTexture: MTLTexture?
     private var earthCloudsTexture: MTLTexture?
@@ -318,7 +319,7 @@ final class HeliosMetalEngine {
     private var smoothedZoom: Float = 1.0
     private var smoothedYawDeg: Float = 0.0
     private var smoothedPitchDeg: Float = 32.0
-    private var lastSimUpdateWallTime: TimeInterval = 0
+    private var lastSimUpdateUptime: TimeInterval = 0
     private let launchMonotonicTime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var cameraObservers: [ObjectIdentifier: (HeliosCameraState) -> Void] = [:]
     private var cameraSaveDebounceTask: Task<Void, Never>?
@@ -421,30 +422,39 @@ final class HeliosMetalEngine {
     ) -> [HeroAgentLabel] {
         guard isOperational else { return [] }
 
+        let nowUptime = ProcessInfo.processInfo.systemUptime
         let nowWall = Date().timeIntervalSince1970
-        let animTime = max(0.0, ProcessInfo.processInfo.systemUptime - launchMonotonicTime)
+        let animTime = max(0.0, nowUptime - launchMonotonicTime)
 
-        // Advance smoothed camera & ambient intensity at most once per animation step across all displays
-        if nowWall - lastSimUpdateWallTime > 0.001 || lastSimUpdateWallTime == 0 {
-            let dt = lastSimUpdateWallTime == 0 ? (1.0 / 60.0) : min(0.1, max(0.001, nowWall - lastSimUpdateWallTime))
-            lastSimUpdateWallTime = nowWall
+        // Advance smoothed camera & ambient intensity using monotonic clock and frame-rate-independent exponential damping
+        if nowUptime - lastSimUpdateUptime > 0.0005 || lastSimUpdateUptime == 0 {
+            let dt = lastSimUpdateUptime == 0 ? (1.0 / 60.0) : min(0.1, max(0.0005, nowUptime - lastSimUpdateUptime))
+            lastSimUpdateUptime = nowUptime
 
             let targetIntensity: Float = switch currentSnapshot.summary.overallState {
             case .idle, .noSource: 0.24
             default: Float(max(0.45, min(1.0, currentSnapshot.summary.intensity)))
             }
-            let intDamp = Float(min(1.0, dt * 3.0))
+            let intDamp = Float(1.0 - exp(-3.0 * dt))
             smoothedIntensity += (targetIntensity - smoothedIntensity) * intDamp
 
             let eff = cameraState.effective(at: nowWall)
-            let camDamp = Float(min(1.0, dt * 10.0))
+            let camDamp = Float(1.0 - exp(-12.0 * dt))
             smoothedZoom += (eff.zoom - smoothedZoom) * camDamp
 
             var yawDiff = eff.yawDeg - smoothedYawDeg
             if yawDiff > 180 { yawDiff -= 360 }
             if yawDiff < -180 { yawDiff += 360 }
-            smoothedYawDeg = Float(HeliosCameraState.wrapDeg180(Double(smoothedYawDeg + yawDiff * camDamp)))
-            smoothedPitchDeg += (eff.pitchDeg - smoothedPitchDeg) * camDamp
+            let pitchDiff = eff.pitchDeg - smoothedPitchDeg
+
+            if cameraState.autoRotate && abs(yawDiff) < 1.2 && abs(pitchDiff) < 1.2 {
+                // Once settled into continuous auto-orbit, follow analytical curve directly with zero lag jitter
+                smoothedYawDeg = eff.yawDeg
+                smoothedPitchDeg = eff.pitchDeg
+            } else {
+                smoothedYawDeg = Float(HeliosCameraState.wrapDeg180(Double(smoothedYawDeg + yawDiff * camDamp)))
+                smoothedPitchDeg += pitchDiff * camDamp
+            }
         }
 
         let drawableSize = view.drawableSize
@@ -585,11 +595,12 @@ final class HeliosMetalEngine {
             if let ws = wrapAnisoSampler { enc.setFragmentSamplerState(ws, index: 0) }
             if let cs = clampLinearSampler { enc.setFragmentSamplerState(cs, index: 1) }
 
-            // 1.1 Infinite-Resolution Procedural Milky Way Skybox
-            if let skyPSO = skyboxPSO {
+            // 1.1 Pre-Baked Procedural HDR Milky Way CubeMap (1 sample/px)
+            if let skyPSO = skyboxPSO, let skyCube = milkyWayCubeTexture {
                 enc.setRenderPipelineState(skyPSO)
                 enc.setDepthStencilState(depthDisabledState)
                 enc.setCullMode(.none)
+                enc.setFragmentTexture(skyCube, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
 
@@ -1057,6 +1068,44 @@ final class HeliosMetalEngine {
         clampD.sAddressMode = .clampToEdge
         clampD.tAddressMode = .clampToEdge
         clampLinearSampler = device.makeSamplerState(descriptor: clampD)
+
+        bakeProceduralMilkyWayCube(library: library)
+    }
+
+    private func bakeProceduralMilkyWayCube(library: MTLLibrary) {
+        guard let fn = library.makeFunction(name: "bakeMilkyWayCube"),
+              let computePSO = try? device.makeComputePipelineState(function: fn)
+        else { return }
+
+        let cubeSize = 512
+        let desc = MTLTextureDescriptor.textureCubeDescriptor(
+            pixelFormat: .rgba16Float,
+            size: cubeSize,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead, .shaderWrite, .pixelFormatView]
+        desc.storageMode = .private
+        guard let cube = device.makeTexture(descriptor: desc),
+              let arrayView = cube.makeTextureView(
+                  pixelFormat: .rgba16Float,
+                  textureType: .type2DArray,
+                  levels: 0..<1,
+                  slices: 0..<6
+              ),
+              let cb = commandQueue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder()
+        else { return }
+
+        cube.label = "Helios Procedural Milky Way CubeMap"
+        cb.label = "Helios Bake Milky Way CubeMap"
+        enc.setComputePipelineState(computePSO)
+        enc.setTexture(arrayView, index: 0)
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let groups = MTLSize(width: cubeSize / 16, height: cubeSize / 16, depth: 6)
+        enc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+        cb.commit()
+        milkyWayCubeTexture = cube
     }
 
     private enum BlendMode {
@@ -1130,7 +1179,7 @@ final class HeliosMetalEngine {
             segments: 160
         )
 
-        if let s = HeliosMeshGenerator.makeStarInstances(device: device, count: 14_000) {
+        if let s = HeliosMeshGenerator.makeStarInstances(device: device, count: 9_000) {
             starBuffer = s.buffer
             starCount = s.count
         }
