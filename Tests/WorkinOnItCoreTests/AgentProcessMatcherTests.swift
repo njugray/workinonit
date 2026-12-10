@@ -213,14 +213,15 @@ final class AgentProcessMatcherTests: XCTestCase {
             )),
             [.antigravity]
         )
-        // Windsurf / Codeium language_server must NOT match Antigravity
-        XCTAssertTrue(
+        // Windsurf / Codeium language_server must match only .windsurf, NEVER .antigravity
+        XCTAssertEqual(
             AgentProcessMatcher.matchTools(for: ProcessCommandLine(
                 pid: 306,
                 executableName: "language_server_macos_arm",
                 executablePath: "/Applications/Windsurf.app/Contents/Resources/app/extensions/windsurf/bin/language_server_macos_arm",
                 arguments: ["language_server_macos_arm", "--app_data_dir", "windsurf"]
-            )).isEmpty
+            )),
+            [.windsurf]
         )
     }
 }

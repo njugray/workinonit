@@ -242,7 +242,9 @@ public enum AgentProcessMatcher {
         if hasToken(["@openai/codex"]) || hasCommandStem(["codex"]) {
             matched.insert(.codex)
         }
-        if hasToken(["antigravity", "agy-cli", "agy_cli", "/agy", "jetski", "language_server"])
+        let isWindsurfArgs = argsJoined.contains("windsurf") || argsJoined.contains("codeium")
+        if hasToken(["antigravity", "agy-cli", "agy_cli", "/agy", "jetski"])
+            || (!isWindsurfArgs && hasToken(["language_server"]))
             || hasCommandStem(["agy", "agy-cli", "antigravity", "antigravity-cli", "jetski"]) {
             matched.insert(.antigravity)
         }
