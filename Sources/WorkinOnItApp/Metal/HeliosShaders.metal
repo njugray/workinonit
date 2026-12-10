@@ -111,7 +111,49 @@ inline float sampleSaturnRingMask(
     return mix(1.0, 0.14, clamp(ringSample.a * 1.15, 0.0, 0.92));
 }
 
-// MARK: - 1. Milky Way Skybox
+// MARK: - 1. Infinite-Resolution Procedural Milky Way Skybox (Zero Texel Magnification on 4K/6K Side Displays)
+
+inline float hash31(float3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+inline float valueNoise3D(float3 p) {
+    float3 i = floor(p);
+    float3 f = fract(p);
+    // C2 quintic interpolation for silky, band-free gradients at any FOV or off-axis display angle
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+    float n000 = hash31(i + float3(0.0, 0.0, 0.0));
+    float n100 = hash31(i + float3(1.0, 0.0, 0.0));
+    float n010 = hash31(i + float3(0.0, 1.0, 0.0));
+    float n110 = hash31(i + float3(1.0, 1.0, 0.0));
+    float n001 = hash31(i + float3(0.0, 0.0, 1.0));
+    float n101 = hash31(i + float3(1.0, 0.0, 1.0));
+    float n011 = hash31(i + float3(0.0, 1.0, 1.0));
+    float n111 = hash31(i + float3(1.0, 1.0, 1.0));
+
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+    float nxy0 = mix(nx00, nx10, u.y);
+    float nxy1 = mix(nx01, nx11, u.y);
+    return mix(nxy0, nxy1, u.z);
+}
+
+inline float fbm3D(float3 p) {
+    float sum = 0.0;
+    float amp = 0.52;
+    float3 q = p;
+    for (int k = 0; k < 5; ++k) {
+        sum += amp * valueNoise3D(q);
+        q = q * 2.04 + float3(13.7, -9.2, 7.4);
+        amp *= 0.5;
+    }
+    return sum;
+}
 
 struct FullscreenVSOut {
     float4 clipPos [[position]];
@@ -134,9 +176,7 @@ vertex FullscreenVSOut fullscreenVertex(uint vid [[vertex_id]]) {
 
 fragment float4 skyboxFragment(
     FullscreenVSOut in [[stage_in]],
-    constant FrameUniforms& frame [[buffer(1)]],
-    texture2d<float> milkyWayTex [[texture(0)]],
-    sampler wrapSampler [[sampler(0)]]
+    constant FrameUniforms& frame [[buffer(1)]]
 ) {
     float2 ndc = float2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     float4 worldFar = frame.invViewProj * float4(ndc, 1.0, 1.0);
@@ -148,28 +188,36 @@ fragment float4 skyboxFragment(
     float3x3 galSpin = axisAngleMatrix(float3(0.0, 1.0, 0.0), drift);
     float3 galDir = galTilt * (galSpin * worldDir);
 
-    float2 uv = equirectangularUV(galDir);
-    float2 duvdx = dfdx(uv);
-    duvdx.x = fract(duvdx.x + 0.5) - 0.5;
-    float2 duvdy = dfdy(uv);
-    duvdy.x = fract(duvdy.x + 0.5) - 0.5;
-    float3 milky = milkyWayTex.sample(wrapSampler, uv, gradient2d(duvdx, duvdy)).rgb;
+    // Resolution-independent 3D domain-warped galactic stardust & dark absorption rift
+    float lat = abs(galDir.y);
+    float bandBroad = exp(-lat * lat * 7.5);
+    float bandCore = exp(-lat * lat * 32.0);
 
-    // 暗夜低亮 dark velvet sky floor: crush compression shadows cleanly, preserve deep cosmic void
-    float luma = dot(milky, float3(0.2126, 0.7152, 0.0722));
-    float bandMask = smoothstep(0.08, 0.42, luma);
-    float3 deepVoid = float3(0.00025, 0.00035, 0.00080);
-    float3 galColor = milky * mix(0.012, 0.095, bandMask) * float3(0.84, 0.90, 1.10);
-    return float4(deepVoid + galColor, 1.0);
+    float warp = fbm3D(galDir * 2.4 + float3(2.1, -1.3, 0.7));
+    float cloud = fbm3D(galDir * 4.2 + float3(warp * 1.15, -warp * 0.85, warp * 0.65));
+    float fineDust = fbm3D(galDir * 9.5 + float3(-warp * 0.7, warp * 0.9, 1.4));
+
+    float riftNoise = smoothstep(0.36, 0.72, fineDust);
+    float dustAbsorption = 1.0 - bandCore * riftNoise * 0.72;
+    float bulge = pow(max(dot(galDir, normalize(float3(0.82, 0.0, -0.57))), 0.0), 4.0) * bandBroad;
+
+    // 暗夜低亮 velvety cosmic void with zero JPEG compression blocks or magnified raster blobs
+    float3 deepVoid = float3(0.00022, 0.00032, 0.00072);
+    float nebulaMask = smoothstep(0.34, 0.82, cloud) * bandBroad * dustAbsorption;
+    float coreMask = smoothstep(0.38, 0.84, cloud * 0.65 + fineDust * 0.35) * bandCore * dustAbsorption;
+
+    float3 coolNebula = float3(0.0062, 0.0092, 0.0172) * nebulaMask;
+    float3 warmCore = float3(0.0135, 0.0110, 0.0085) * (coreMask * 0.55 + bulge * 0.45 * dustAbsorption);
+    return float4(deepVoid + coolNebula + warmCore, 1.0);
 }
 
-// MARK: - 2. Celestial Starfield (18,000 True HDR Stars, Zero Flicker)
+// MARK: - 2. Celestial Starfield (14,000 Crisp Airy-Disc HDR Stars, Anchored at Infinity)
 
 struct StarVSOut {
     float4 clipPos [[position]];
     float2 localCoord;
     float3 hdrColor;
-    float pixelRadius;
+    float starGlint;
 };
 
 vertex StarVSOut starVertex(
@@ -183,7 +231,8 @@ vertex StarVSOut starVertex(
         float2(-1.0, -1.0), float2( 1.0,  1.0), float2(-1.0,  1.0)
     };
     StarInstance s = stars[iid];
-    float3 worldPos = s.dirAndRadius.xyz * 28.0;
+    // Anchor strictly at optical infinity relative to the camera so wide multi-display frustums never distort parallax
+    float3 worldPos = frame.cameraPosTime.xyz + s.dirAndRadius.xyz * 28.0;
     float4 centerClip = frame.viewProj * float4(worldPos, 1.0);
 
     float2 quad = kQuad[vid];
@@ -192,13 +241,14 @@ vertex StarVSOut starVertex(
         out.clipPos = float4(-10.0, -10.0, 2.0, 1.0);
         out.localCoord = quad;
         out.hdrColor = float3(0.0);
-        out.pixelRadius = 0.0;
+        out.starGlint = 0.0;
         return out;
     }
 
-    // Clamp minimum star disc radius >= 1.25 physical pixels to eliminate sub-pixel shimmering while staying crisp
+    // Crisp pinpoint minimum radius (0.82 pt * pxScale) prevents sub-pixel flicker without bloated fuzzy discs
     float pxScale = frame.viewportInfo.z;
-    float desiredPx = max(1.25 * pxScale, s.dirAndRadius.w * pxScale);
+    float rawDesired = s.dirAndRadius.w * pxScale;
+    float desiredPx = max(0.82 * pxScale, rawDesired);
     float ndcScaleX = (desiredPx * 2.0) / max(frame.viewportInfo.x, 1.0);
     float ndcScaleY = (desiredPx * 2.0) / max(frame.viewportInfo.y, 1.0);
 
@@ -208,21 +258,28 @@ vertex StarVSOut starVertex(
     out.clipPos.z = centerClip.w * 0.9985;
     out.localCoord = quad;
 
-    float tw = 0.88 + 0.12 * sin(frame.cameraPosTime.w * 0.28 + s.colorAndPhase.w);
-    // Preserve total sub-pixel flux so faint stars stay silky instead of flashing
-    float rawDesired = s.dirAndRadius.w * pxScale;
+    float tw = 0.90 + 0.10 * sin(frame.cameraPosTime.w * 0.28 + s.colorAndPhase.w);
+    // Conserve sub-pixel flux so faint distant stars stay silky instead of flashing
     float fluxConservation = min(1.0, (rawDesired * rawDesired) / max(desiredPx * desiredPx, 0.001));
-    out.hdrColor = s.colorAndPhase.rgb * tw * mix(0.35, 1.0, fluxConservation);
-    out.pixelRadius = desiredPx;
+    out.hdrColor = s.colorAndPhase.rgb * tw * mix(0.26, 1.0, fluxConservation);
+    out.starGlint = smoothstep(1.32, 2.00, s.dirAndRadius.w);
     return out;
 }
 
 fragment float4 starFragment(StarVSOut in [[stage_in]]) {
-    float r = length(in.localCoord);
+    float2 p = in.localCoord;
+    float r = length(p);
     if (r > 1.0) discard_fragment();
-    float core = exp(-r * r * 5.2);
-    float halo = exp(-r * 2.6) * 0.25;
-    float profile = (1.0 - smoothstep(0.25, 1.0, r)) * (core + halo);
+
+    // Photographic Airy-disc PSF: razor-fine pinpoint core + tight silk halo
+    float core = exp(-r * r * 18.0);
+    float halo = exp(-r * 5.4) * 0.15;
+    // Ultra-delicate 4-point diffraction cross strictly on rarest bright navigational stars
+    float spikeH = exp(-abs(p.y) * 24.0) * exp(-abs(p.x) * 3.6);
+    float spikeV = exp(-abs(p.x) * 24.0) * exp(-abs(p.y) * 3.6);
+    float spikes = (spikeH + spikeV) * 0.22 * in.starGlint;
+    float edge = 1.0 - smoothstep(0.60, 1.0, r);
+    float profile = edge * (core + halo + spikes);
     return float4(in.hdrColor * profile, 1.0);
 }
 
@@ -263,12 +320,15 @@ fragment float4 dustBeltFragment(
     float ang = atan2(-in.xzPos.y, in.xzPos.x) + frame.cameraPosTime.w * 0.0025;
     float beltDelta = (r - in.beltRadius) / max(in.beltWidth, 0.001);
     float env = exp(-(beltDelta * beltDelta));
-    float swell = 0.65 + 0.35 * sin(ang * 4.0 + r * 14.0) * cos(ang * 3.0 - r * 9.0);
-    float lum = env * swell * in.baseAlpha;
+    float3 nCoord = float3(cos(ang) * 2.6, r * 3.8, sin(ang) * 2.6);
+    float organic = 0.58 + 0.42 * valueNoise3D(nCoord);
+    float camDist = length(frame.cameraPosTime.xyz - float3(in.xzPos.x, 0.0, in.xzPos.y));
+    float nearFade = smoothstep(0.95, 2.40, camDist);
+    float lum = env * organic * in.baseAlpha * nearFade;
     return float4(in.baseTint * lum, lum);
 }
 
-// MARK: - 4. Instanced 3D Faceted Asteroids (30,000 Rocks, Single-Draw, Nyquist Clamped)
+// MARK: - 4. Instanced 3D Faceted Asteroids (Single-Draw, Nyquist & Off-Axis Clamped)
 
 struct AsteroidVSOut {
     float4 clipPos [[position]];
@@ -291,7 +351,8 @@ vertex AsteroidVSOut asteroidVertex(
 
     float4 centerClip = frame.viewProj * float4(center, 1.0);
     AsteroidVSOut out;
-    if (centerClip.w <= 0.08) {
+    float nearFade = smoothstep(0.95, 2.35, centerClip.w);
+    if (centerClip.w <= 0.1 || nearFade < 0.01) {
         out.clipPos = float4(-10.0, -10.0, 2.0, 1.0);
         out.worldNormal = float3(0, 1, 0);
         out.worldPos = center;
@@ -304,9 +365,17 @@ vertex AsteroidVSOut asteroidVertex(
     float maxLocalR = max(inst.scaleAndSpin.x, max(inst.scaleAndSpin.y, inst.scaleAndSpin.z));
     float pxDiam = maxLocalR * 2.0 * pxPerUnit;
 
+    // Compensate wide off-center multi-display perspective stretch & cap max rock diameter
+    // so near/peripheral Kuiper rocks stay pebble-fine rather than coarse stretched polygons.
+    float3 rayDir = normalize(center - frame.cameraPosTime.xyz);
+    float cosOff = clamp(dot(rayDir, frame.cameraForwardSun.xyz), 0.35, 1.0);
+    float maxAllowedPx = 4.2 * frame.viewportInfo.z;
+    float upperCapScale = (pxDiam > maxAllowedPx) ? (maxAllowedPx / max(pxDiam, 0.001)) : 1.0;
+
     // Anti-flicker Nyquist clamp: melt microscopic sub-pixel gravel cleanly into black
     float clampScale = (pxDiam < 1.15) ? clamp(1.15 / max(pxDiam, 0.05), 1.0, 1.5) : 1.0;
-    float subpixelFade = smoothstep(0.26, 1.15, pxDiam) / (clampScale * clampScale);
+    float finalScale = clampScale * upperCapScale * mix(0.58, 1.0, cosOff);
+    float subpixelFade = (smoothstep(0.26, 1.15, pxDiam) / (clampScale * clampScale)) * nearFade * mix(0.65, 1.0, cosOff);
     if (subpixelFade < 0.015) {
         out.clipPos = float4(-10.0, -10.0, 2.0, 1.0);
         out.worldNormal = float3(0, 1, 0);
@@ -317,7 +386,7 @@ vertex AsteroidVSOut asteroidVertex(
     }
 
     float3x3 tumble = axisAngleMatrix(inst.spinAxisAndPhase.xyz, inst.spinAxisAndPhase.w + frame.cameraPosTime.w * inst.scaleAndSpin.w);
-    float3 localScaled = v.position * (inst.scaleAndSpin.xyz * clampScale);
+    float3 localScaled = v.position * (inst.scaleAndSpin.xyz * finalScale);
     float3 worldOffset = tumble * localScaled;
     float3 worldPos = center + worldOffset;
 

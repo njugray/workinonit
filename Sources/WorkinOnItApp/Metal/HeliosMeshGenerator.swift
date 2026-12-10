@@ -299,7 +299,7 @@ enum HeliosMeshGenerator {
         return HeliosIndexedMesh(vertexBuffer: vb, indexBuffer: ib, indexCount: indices.count, indexType: .uint16)
     }
 
-    static func makeStarInstances(device: MTLDevice, count: Int = 4_800) -> (buffer: MTLBuffer, count: Int)? {
+    static func makeStarInstances(device: MTLDevice, count: Int = 14_000) -> (buffer: MTLBuffer, count: Int)? {
         var rng = DeterministicRNG(seed: 0x48454C494F535F53)
         var stars: [StarInstance] = []
         stars.reserveCapacity(count)
@@ -308,10 +308,10 @@ enum HeliosMeshGenerator {
 
         for _ in 0..<count {
             var dir: SIMD3<Float>
-            // 32% of stars softly concentrated toward the galactic plane for authentic sky realism
-            if rng.nextFloat() < 0.32 {
+            // 38% of stars softly concentrated toward the galactic plane for natural deep-space density across all monitors
+            if rng.nextFloat() < 0.38 {
                 let lon = rng.nextRange(0, 2.0 * .pi)
-                let lat = clamp(rng.nextGaussian() * 0.20, -1.2, 1.2)
+                let lat = clamp(rng.nextGaussian() * 0.18, -1.2, 1.2)
                 let base = SIMD3<Float>(cos(lon) * cos(lat), sin(lat), sin(lon) * cos(lat))
                 let tangentU = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), galPole))
                 let tangentV = simd_cross(galPole, tangentU)
@@ -324,18 +324,18 @@ enum HeliosMeshGenerator {
             }
 
             let magRand = rng.nextFloat()
-            let magPower = powf(magRand, 5.2) // Quiet jewel-like bright stars over deep velvety black sky
-            let radiusPt = 0.85 + magPower * 1.85
-            let radiance = 0.018 + magPower * 1.45
+            let magPower = powf(magRand, 6.2) // Vast majority razor-fine pinpoints, rare jewel-like bright stars
+            let radiusPt = 0.42 + magPower * 1.68
+            let radiance = 0.022 + powf(magRand, 4.6) * 0.18 + magPower * 1.65
 
             // Blackbody tint spectrum (O/B blue-white -> A white -> G yellow-white -> K amber -> M soft rose)
             let tempT = rng.nextFloat()
             let tint: SIMD3<Float>
-            if tempT < 0.20 {
-                tint = SIMD3<Float>(0.72, 0.84, 1.00)
-            } else if tempT < 0.56 {
-                tint = SIMD3<Float>(0.94, 0.96, 1.00)
-            } else if tempT < 0.82 {
+            if tempT < 0.22 {
+                tint = SIMD3<Float>(0.74, 0.86, 1.00)
+            } else if tempT < 0.58 {
+                tint = SIMD3<Float>(0.95, 0.97, 1.00)
+            } else if tempT < 0.84 {
                 tint = SIMD3<Float>(1.00, 0.93, 0.80)
             } else {
                 tint = SIMD3<Float>(1.00, 0.78, 0.58)
@@ -352,7 +352,7 @@ enum HeliosMeshGenerator {
             length: MemoryLayout<StarInstance>.stride * stars.count,
             options: .storageModeShared
         ) else { return nil }
-        buffer.label = "Helios 4.8k Starfield"
+        buffer.label = "Helios 14k Starfield"
         return (buffer, stars.count)
     }
 

@@ -78,7 +78,7 @@ private final class HeliosFrameSlotGate: Sendable {
 final class HeliosViewRenderTargets {
     static let bloomMipCount = 5
     nonisolated static let maxInflightFrames = 3
-    static let maxSegments = 4096
+    static let maxSegments = 6144
     static let maxVessels = 32
 
     private(set) var width: Int = 0
@@ -300,7 +300,6 @@ final class HeliosMetalEngine {
     // Loaded 2K NASA/SSS Textures
     private var planetAlbedoTextures: [MTLTexture?] = []
     private var sunTexture: MTLTexture?
-    private var milkyWayTexture: MTLTexture?
     private var earthNormalTexture: MTLTexture?
     private var earthSpecularTexture: MTLTexture?
     private var earthCloudsTexture: MTLTexture?
@@ -586,12 +585,11 @@ final class HeliosMetalEngine {
             if let ws = wrapAnisoSampler { enc.setFragmentSamplerState(ws, index: 0) }
             if let cs = clampLinearSampler { enc.setFragmentSamplerState(cs, index: 1) }
 
-            // 1.1 Milky Way Skybox
-            if let skyPSO = skyboxPSO, let milky = milkyWayTexture ?? fallbackWhiteTexture {
+            // 1.1 Infinite-Resolution Procedural Milky Way Skybox
+            if let skyPSO = skyboxPSO {
                 enc.setRenderPipelineState(skyPSO)
                 enc.setDepthStencilState(depthDisabledState)
                 enc.setCullMode(.none)
-                enc.setFragmentTexture(milky, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
 
@@ -1132,7 +1130,7 @@ final class HeliosMetalEngine {
             segments: 160
         )
 
-        if let s = HeliosMeshGenerator.makeStarInstances(device: device, count: 4_800) {
+        if let s = HeliosMeshGenerator.makeStarInstances(device: device, count: 14_000) {
             starBuffer = s.buffer
             starCount = s.count
         }
@@ -1180,7 +1178,6 @@ final class HeliosMetalEngine {
         }
 
         sunTexture = loadTex("sun.jpg", srgb: true)
-        milkyWayTexture = loadTex("milky_way.jpg", srgb: true)
         earthNormalTexture = loadTex("earth_normal.jpg", srgb: false)
         earthSpecularTexture = loadTex("earth_specular.jpg", srgb: false)
         earthCloudsTexture = loadTex("earth_clouds.jpg", srgb: true)
@@ -1316,7 +1313,7 @@ final class HeliosMetalEngine {
         // Planet orbit rings & trailing wakes
         for bodyState in planets where bodyState.id != .moon {
             let r = bodyState.orbitRadius
-            let segs = 128
+            let segs = bodyState.id.rawValue >= 4 ? 256 : 128
             for s in 0..<segs {
                 let a0 = (Double(s) / Double(segs)) * Double.pi * 2.0
                 let a1 = (Double(s + 1) / Double(segs)) * Double.pi * 2.0

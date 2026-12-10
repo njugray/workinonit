@@ -8,4 +8,4 @@ All equirectangular planetary, lunar, solar, ring, and Milky Way textures in thi
   - `sun.jpg`, `mercury.jpg`, `venus_atmosphere.jpg`
   - `earth_day.jpg`, `earth_normal.jpg`, `earth_specular.jpg`, `earth_clouds.jpg`
   - `moon.jpg`, `mars.jpg`, `jupiter.jpg`, `saturn.jpg`, `saturn_ring_alpha.png`
-  - `uranus.jpg`, `neptune.jpg`, `milky_way.jpg`
+  - `uranus.jpg`, `neptune.jpg`
