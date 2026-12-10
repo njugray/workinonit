@@ -91,6 +91,7 @@ Once launched, click the **workin’ on it** orbital icon in the menu bar to sta
 ├── docs/
 │   ├── agent-passive-detection-research.md   # 47-agent macOS passive detection research & architecture
 │   └── release-setup.md                      # Signing, notarization & Sparkle release pipeline guide
+├── CHANGELOG.md                              # Release changelog (synced to Sparkle update notes & GitHub Releases)
 ├── DISCLAIMER.md                             # Security, Computer Use, privacy & trademark notices
 └── CONTRIBUTING.md                           # Contribution guidelines
 ```

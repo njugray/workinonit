@@ -91,6 +91,7 @@ xcrun swift test
 ├── docs/
 │   ├── agent-passive-detection-research.md   # 47 款 Agent macOS 纯被动检测调研与架构文档
 │   └── release-setup.md                      # 签名、公证与 Sparkle 发布流水线说明
+├── CHANGELOG.md                              # 版本更新日志（自动同步至 Sparkle 弹窗与 GitHub Releases）
 ├── DISCLAIMER.md                             # 安全边界、Computer Use 风险、隐私与商标免责声明
 └── CONTRIBUTING.md                           # 贡献与开发规范
 ```

@@ -233,6 +233,9 @@ jobs:
             --ed-signature "$ED_SIG" \
             --min-system-version "14.0" \
             --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${APPCAST_TAG}" \
+            --changelog "CHANGELOG.md" \
+            --max-releases 4 \
+            --release-notes-md-out "${RELEASE_DIR}/release-notes.md" \
             --output "${RELEASE_DIR}/${APPCAST_NAME}"
 
           cat "${RELEASE_DIR}/${APPCAST_NAME}"
@@ -254,13 +257,25 @@ jobs:
               "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
               "${RELEASE_DIR}/appcast.xml" \
               --clobber
+            if [[ -s "${RELEASE_DIR}/release-notes.md" ]]; then
+              gh release edit "$TAG" --notes-file "${RELEASE_DIR}/release-notes.md"
+            fi
           else
-            gh release create "$TAG" \
-              "${RELEASE_DIR}/${ARCHIVE_NAME}" \
-              "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
-              "${RELEASE_DIR}/appcast.xml" \
-              --title "workin’ on it v${APP_VERSION}" \
-              --generate-notes
+            if [[ -s "${RELEASE_DIR}/release-notes.md" ]]; then
+              gh release create "$TAG" \
+                "${RELEASE_DIR}/${ARCHIVE_NAME}" \
+                "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
+                "${RELEASE_DIR}/appcast.xml" \
+                --title "workin’ on it v${APP_VERSION}" \
+                --notes-file "${RELEASE_DIR}/release-notes.md"
+            else
+              gh release create "$TAG" \
+                "${RELEASE_DIR}/${ARCHIVE_NAME}" \
+                "${RELEASE_DIR}/${ARCHIVE_NAME}.sha256" \
+                "${RELEASE_DIR}/appcast.xml" \
+                --title "workin’ on it v${APP_VERSION}" \
+                --generate-notes
+            fi
           fi
 
       - name: Publish Beta Prerelease (Sparkle Auto-Update)
@@ -283,7 +298,14 @@ jobs:
 
           SHORT_SHA="${GITHUB_SHA:0:7}"
           BETA_TITLE="workin’ on it Beta (v${APP_VERSION} b${APP_BUILD})"
-          BETA_NOTES="Rolling notarized test build for Sparkle Beta auto-updates (commit ${SHORT_SHA}, build ${APP_BUILD})."
+          BETA_NOTES_FILE="${RELEASE_DIR}/beta-notes.md"
+          {
+            if [[ -s "${RELEASE_DIR}/release-notes.md" ]]; then
+              cat "${RELEASE_DIR}/release-notes.md"
+              printf '\n---\n\n'
+            fi
+            printf '_Rolling notarized Beta build for Sparkle auto-updates (commit `%s`, build `%s`)._\n' "$SHORT_SHA" "$APP_BUILD"
+          } > "$BETA_NOTES_FILE"
 
           if gh release view "$APPCAST_TAG" >/dev/null 2>&1; then
             # Upload zip and sha256 first before swapping appcast-beta.xml atomically
@@ -305,7 +327,7 @@ jobs:
             gh release edit "$APPCAST_TAG" \
               --prerelease \
               --title "$BETA_TITLE" \
-              --notes "$BETA_NOTES"
+              --notes-file "$BETA_NOTES_FILE"
           else
             gh release create "$APPCAST_TAG" \
               "${RELEASE_DIR}/${ARCHIVE_NAME}" \
@@ -313,7 +335,7 @@ jobs:
               "${RELEASE_DIR}/${APPCAST_NAME}" \
               --prerelease \
               --title "$BETA_TITLE" \
-              --notes "$BETA_NOTES"
+              --notes-file "$BETA_NOTES_FILE"
           fi
 
       - name: Upload release artifacts to workflow run
