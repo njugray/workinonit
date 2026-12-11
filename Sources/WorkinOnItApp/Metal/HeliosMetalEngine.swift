@@ -335,7 +335,7 @@ final class HeliosGPUContext: @unchecked Sendable {
     let device: MTLDevice
     let heroSampleCount: Int
     let sideSampleCount: Int
-    let isOperational: Bool
+    private(set) var isOperational: Bool = false
 
     private let simLock: OSAllocatedUnfairLock<SharedSimState>
     private let launchMonotonicTime: TimeInterval = ProcessInfo.processInfo.systemUptime
