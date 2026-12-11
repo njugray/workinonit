@@ -83,6 +83,7 @@ jobs:
             SPARKLE_FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
             APPCAST_TAG="$TAG"
             APPCAST_DISPLAY_VERSION="$RESOLVED_VERSION"
+            INCLUDE_PERF_DIAGNOSTICS="0"
           else
             ARCHIVE_NAME="WorkinOnIt-${RESOLVED_VERSION}-b${RESOLVED_BUILD}-macos-arm64.zip"
             ARTIFACT_NAME="workinonit-${RESOLVED_VERSION}-b${RESOLVED_BUILD}"
@@ -90,6 +91,7 @@ jobs:
             SPARKLE_FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/beta-latest/appcast-beta.xml"
             APPCAST_TAG="beta-latest"
             APPCAST_DISPLAY_VERSION="${RESOLVED_VERSION}-b${RESOLVED_BUILD}"
+            INCLUDE_PERF_DIAGNOSTICS="1"
           fi
 
           missing=()
@@ -107,7 +109,7 @@ jobs:
             exit 1
           fi
 
-          echo "Resolved release metadata: version=${RESOLVED_VERSION}, build=${RESOLVED_BUILD}, tag=${TAG}, public=${IS_PUBLIC_RELEASE}, archive=${ARCHIVE_NAME}, artifact=${ARTIFACT_NAME}, appcast=${APPCAST_NAME}"
+          echo "Resolved release metadata: version=${RESOLVED_VERSION}, build=${RESOLVED_BUILD}, tag=${TAG}, public=${IS_PUBLIC_RELEASE}, diag=${INCLUDE_PERF_DIAGNOSTICS}, archive=${ARCHIVE_NAME}, artifact=${ARTIFACT_NAME}, appcast=${APPCAST_NAME}"
           {
             echo "tag=$TAG"
             echo "version=$RESOLVED_VERSION"
@@ -115,6 +117,7 @@ jobs:
             echo "archive_name=$ARCHIVE_NAME"
             echo "artifact_name=$ARTIFACT_NAME"
             echo "is_public_release=$IS_PUBLIC_RELEASE"
+            echo "include_perf_diagnostics=$INCLUDE_PERF_DIAGNOSTICS"
             echo "sparkle_public_ed_key=$PUBLIC_KEY"
             echo "appcast_name=$APPCAST_NAME"
             echo "sparkle_feed_url=$SPARKLE_FEED_URL"
@@ -159,6 +162,7 @@ jobs:
           APP_BUILD: ${{ steps.meta.outputs.build }}
           SPARKLE_FEED_URL: ${{ steps.meta.outputs.sparkle_feed_url }}
           SPARKLE_PUBLIC_ED_KEY: ${{ steps.meta.outputs.sparkle_public_ed_key }}
+          INCLUDE_PERF_DIAGNOSTICS: ${{ steps.meta.outputs.include_perf_diagnostics }}
           SIGN_IDENTITY: ${{ steps.keychain.outputs.identity }}
         run: |
           /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"

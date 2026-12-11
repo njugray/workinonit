@@ -27,6 +27,7 @@ BUNDLE_ID="${BUNDLE_ID:-io.github.njugray.workinonit}"
 SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://github.com/njugray/workinonit/releases/latest/download/appcast.xml}"
 SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+INCLUDE_PERF_DIAGNOSTICS="${INCLUDE_PERF_DIAGNOSTICS:-1}"
 
 destination_parent="$(dirname -- "$destination")"
 mkdir -p -- "$destination_parent"
@@ -37,8 +38,13 @@ trap 'rm -rf -- "$build_dir"' EXIT
 bundle="$build_dir/WorkinOnIt.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/Frameworks"
 
-xcrun swift build -c release --package-path "$repo_root"
-bin_dir="$(xcrun swift build -c release --show-bin-path --package-path "$repo_root")"
+swift_build_flags=()
+if [[ "$INCLUDE_PERF_DIAGNOSTICS" == "1" ]]; then
+    swift_build_flags+=(-Xswiftc -DENABLE_PERF_DIAGNOSTICS)
+fi
+
+xcrun swift build -c release "${swift_build_flags[@]}" --package-path "$repo_root"
+bin_dir="$(xcrun swift build -c release "${swift_build_flags[@]}" --show-bin-path --package-path "$repo_root")"
 
 cp "$bin_dir/WorkinOnIt" "$bundle/Contents/MacOS/WorkinOnIt"
 /usr/bin/strip -x "$bundle/Contents/MacOS/WorkinOnIt"

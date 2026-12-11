@@ -5,6 +5,16 @@ All notable changes to **workin’ on it（在干着呢）** are documented in t
 
 ---
 
+## [0.5.0-b27] - 2026-12-10
+
+### 新增（仅测试阶段打包）
+- **可选性能诊断采集（`Diagnostics (Beta)`）**：
+  - 默认关闭、与主体功能零耦合；在菜单栏开启后，仅在屏保运行期间每秒持续采集进程 CPU 占用、Activity Monitor 同源内存占用（`phys_footprint` / RSS / 内存漂移）、Metal 硬件 GPU 耗时与多屏总 GPU 压力、GPU 显存占用、各显示器实时帧率（Avg/Min FPS、P95/Max 帧耗时、掉帧与跳帧计数）、打开文件句柄数与系统温控状态；
+  - 采集结果自动保存到本地 `~/Library/Application Support/WorkinOnIt/Diagnostics/`（含每秒原始 `.jsonl` 与退出后自动生成的 `-summary.md` 汇总报告，支持一键在 Finder 打开或复制路径）；
+  - 通过编译期宏 `ENABLE_PERF_DIAGNOSTICS` 隔离，正式版发布流水线自动彻底剔除，不打包进正式应用。
+
+---
+
 ## [0.5.0-b26] - 2026-12-10
 
 ### 修复

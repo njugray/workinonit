@@ -471,7 +471,15 @@ final class HeliosMetalEngine {
         let targetH = sceneHDR.height
 
         // Synchronize triple-buffered dynamic buffers without blocking MainActor
-        guard targets.tryAcquireFrameSlot() else { return nil }
+        guard targets.tryAcquireFrameSlot() else {
+            PerfDiagnosticsBridge.recordSkippedFrame(
+                displayID: screen.id,
+                isHero: screen.isHeroDisplay,
+                pixelWidth: targetW,
+                pixelHeight: targetH
+            )
+            return nil
+        }
 
         guard let renderPassDesc = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
@@ -951,6 +959,18 @@ final class HeliosMetalEngine {
             enc.endEncoding()
         }
 
+        PerfDiagnosticsBridge.attachFrameProbe(
+            to: commandBuffer,
+            device: device,
+            displayID: screen.id,
+            isHero: screen.isHeroDisplay,
+            pixelWidth: targetW,
+            pixelHeight: targetH,
+            submitUptime: nowUptime,
+            autoRotate: cameraState.autoRotate,
+            zoom: smoothedZoom,
+            vesselCount: vessels.count
+        )
         commandBuffer.present(drawable)
         commandBuffer.commit()
 

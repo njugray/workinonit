@@ -24,7 +24,7 @@ jobs:
 
       - name: Build and verify app bundle
         run: |
-          /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
+          INCLUDE_PERF_DIAGNOSTICS=1 /bin/zsh Scripts/build-app.sh "$PWD/.build/WorkinOnIt.app"
           /usr/bin/codesign --verify --deep --strict "$PWD/.build/WorkinOnIt.app"
           test -d "$PWD/.build/WorkinOnIt.app/Contents/Frameworks/Sparkle.framework"
           test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/AppIcon.icns"
@@ -33,6 +33,8 @@ jobs:
             test -f "$PWD/.build/WorkinOnIt.app/Contents/Resources/HeliosTextures/$tex"
           done
           ! otool -L "$PWD/.build/WorkinOnIt.app/Contents/MacOS/WorkinOnIt" | grep -q WebKit
+          # Verify public-release stripped build (without ENABLE_PERF_DIAGNOSTICS) also compiles cleanly
+          xcrun swift build -c release
 
       - name: Package app archive for testing
         run: |

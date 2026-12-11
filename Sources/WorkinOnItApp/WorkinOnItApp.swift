@@ -114,6 +114,8 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         checkUpdates.target = self
         menu.addItem(checkUpdates)
 
+        PerfDiagnosticsBridge.attachMenuItems(to: menu)
+
         let versionItem = NSMenuItem(title: "Helios Metal · \(Self.versionDisplayString)", action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
         menu.addItem(versionItem)
@@ -396,6 +398,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         )
         updateMenu()
         showCovers(on: screens)
+        if let topo = activeTopology {
+            PerfDiagnosticsBridge.handleScreensaverStarted(topology: topo)
+        }
         hideCursorIfNeeded()
         NSApp.activate()
     }
@@ -604,6 +609,7 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
     private func dismiss(restoreFocus: Bool) {
         guard isShowing else { return }
         isShowing = false
+        PerfDiagnosticsBridge.handleScreensaverStopped()
         unregisterExitShortcut()
         cancelBiometricUnlock()
         cursorHideTask?.cancel()
@@ -652,6 +658,9 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         // avoid tearing down live Metal views when display geometry is unchanged.
         guard updatedTopology != activeTopology else { return }
         showCovers(on: screens)
+        if let topo = activeTopology {
+            PerfDiagnosticsBridge.handleScreensaverTopologyChanged(topo)
+        }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
