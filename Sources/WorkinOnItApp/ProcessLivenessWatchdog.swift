@@ -143,7 +143,8 @@ enum ProcessLivenessWatchdog {
             }
         }
 
-        identityCache.withLock { $0 = nextCache }
+        let updatedCache = nextCache
+        identityCache.withLock { $0 = updatedCache }
         return ProcessScanResult(activeTools: activeTools, pidsByTool: pidsByTool)
     }
 
