@@ -33,7 +33,8 @@ final class PerfDiagnosticsController: NSObject {
     private var currentTopology: DisplayTopology?
     private var activeRecorder: PerfSessionRecorder? {
         didSet {
-            Self.activeRecorderSlot.withLock { $0 = activeRecorder }
+            let current = activeRecorder
+            Self.activeRecorderSlot.withLock { $0 = current }
         }
     }
     private var lastSummaryURL: URL?
