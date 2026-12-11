@@ -249,14 +249,17 @@ final class HeliosMetalView: NSView, AnimationSurface {
                 ),
                 edrHeadroom: 1.0
             )
-            let heroCallback: (@Sendable ([HeroAgentLabel]) -> Void)? = screen.isHeroDisplay
-                ? { [weak self] labels in
+            let heroCallback: (@Sendable ([HeroAgentLabel]) -> Void)?
+            if screen.isHeroDisplay {
+                heroCallback = { [weak self] (labels: [HeroAgentLabel]) in
                     Task { @MainActor [weak self] in
                         guard let self, !self.isInvalidated else { return }
                         self.overlayView?.updateAgentLabels(labels)
                     }
                 }
-                : nil
+            } else {
+                heroCallback = nil
+            }
             self.renderWorker = HeliosDisplayRenderWorker(
                 gpuContext: engine.gpuContext,
                 metalLayer: metalLayer,
