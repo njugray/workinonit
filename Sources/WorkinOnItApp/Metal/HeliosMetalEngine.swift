@@ -79,7 +79,8 @@ private final class HeliosFrameSlotGate: Sendable {
 final class HeliosViewRenderTargets {
     /// 32-bit packed HDR float (4 B/px vs 8 B/px for rgba16Float) halves offscreen VRAM & bandwidth.
     static let hdrPixelFormat: MTLPixelFormat = .rg11b10Float
-    static let bloomMipCount = 5
+    /// 4-level bloom pyramid starting at 1/4 resolution (1/4, 1/8, 1/16, 1/32) cuts bloom fillrate & VRAM by 75%.
+    static let bloomMipCount = 4
     static let maxInflightFrames = 3
     static let maxSegments = 6144
     static let maxVessels = 32
@@ -137,18 +138,37 @@ final class HeliosViewRenderTargets {
         return (segmentBuffers[idx], vesselBuffers[idx])
     }
 
-    func ensureSize(device: MTLDevice, width: Int, height: Int, sampleCount: Int) -> Bool {
-        let maxDim = 4096
-        let w: Int
-        let h: Int
-        if width > maxDim || height > maxDim {
-            let scale = Double(maxDim) / Double(max(width, height))
-            w = max(1, Int((Double(width) * scale).rounded()))
-            h = max(1, Int((Double(height) * scale).rounded()))
+    /// Adaptive internal HDR resolution for UHD/Retina displays (>2560px) while Pass 5 composite
+    /// and Hero headline typography remain at 100% native drawable resolution.
+    static func resolvedRenderDimensions(
+        drawableWidth: Int,
+        drawableHeight: Int,
+        isHero: Bool,
+        isMultiDisplay: Bool
+    ) -> (width: Int, height: Int) {
+        let maxDim = max(drawableWidth, drawableHeight)
+        let scale: Double
+        if maxDim > 2560 {
+            scale = isHero ? 0.85 : (isMultiDisplay ? 0.75 : 0.85)
         } else {
-            w = max(1, width)
-            h = max(1, height)
+            scale = 1.0
         }
+        var w = max(16, Int((Double(drawableWidth) * scale).rounded()))
+        var h = max(16, Int((Double(drawableHeight) * scale).rounded()))
+        let hardCap = 4096
+        if w > hardCap || h > hardCap {
+            let capScale = Double(hardCap) / Double(max(w, h))
+            w = max(16, Int((Double(w) * capScale).rounded()))
+            h = max(16, Int((Double(h) * capScale).rounded()))
+        }
+        w = max(16, w & ~1)
+        h = max(16, h & ~1)
+        return (w, h)
+    }
+
+    func ensureSize(device: MTLDevice, width: Int, height: Int, sampleCount: Int) -> Bool {
+        let w = max(16, width)
+        let h = max(16, height)
         if w == self.width, h == self.height, sampleCount == self.sampleCount, sceneHDR != nil {
             return true
         }
@@ -198,13 +218,16 @@ final class HeliosViewRenderTargets {
         guard let depthTex = device.makeTexture(descriptor: depthDesc) else { return false }
         depthTex.label = "Helios MSAA Depth"
 
+        // Bloom pyramid starting at 1/4 resolution: (w/4, w/8, w/16, w/32)
         var mips: [MTLTexture] = []
         mips.reserveCapacity(Self.bloomMipCount)
-        var mw = w
-        var mh = h
+        var mw = max(1, w / 4)
+        var mh = max(1, h / 4)
         for level in 0..<Self.bloomMipCount {
-            mw = max(1, mw / 2)
-            mh = max(1, mh / 2)
+            if level > 0 {
+                mw = max(1, mw / 2)
+                mh = max(1, mh / 2)
+            }
             let bDesc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: Self.hdrPixelFormat,
                 width: mw,
@@ -294,26 +317,32 @@ final class HeliosGPUContext: @unchecked Sendable {
         let vessels: [AgentVesselPose]
     }
 
+    private struct ScenePipelineSet {
+        var skyboxPSO: MTLRenderPipelineState?
+        var starPSO: MTLRenderPipelineState?
+        var dustBeltPSO: MTLRenderPipelineState?
+        var asteroidPSO: MTLRenderPipelineState?
+        var sunPSO: MTLRenderPipelineState?
+        var coronaPSO: MTLRenderPipelineState?
+        var planetPSO: MTLRenderPipelineState?
+        var cloudPSO: MTLRenderPipelineState?
+        var atmospherePSO: MTLRenderPipelineState?
+        var saturnRingPSO: MTLRenderPipelineState?
+        var segmentPSO: MTLRenderPipelineState?
+        var vesselPSO: MTLRenderPipelineState?
+    }
+
     let device: MTLDevice
-    let sampleCount: Int
+    let heroSampleCount: Int
+    let sideSampleCount: Int
     let isOperational: Bool
 
     private let simLock: OSAllocatedUnfairLock<SharedSimState>
     private let launchMonotonicTime: TimeInterval = ProcessInfo.processInfo.systemUptime
 
-    // Scene Pipelines (.rg11b10Float HDR)
-    private var skyboxPSO: MTLRenderPipelineState?
-    private var starPSO: MTLRenderPipelineState?
-    private var dustBeltPSO: MTLRenderPipelineState?
-    private var asteroidPSO: MTLRenderPipelineState?
-    private var sunPSO: MTLRenderPipelineState?
-    private var coronaPSO: MTLRenderPipelineState?
-    private var planetPSO: MTLRenderPipelineState?
-    private var cloudPSO: MTLRenderPipelineState?
-    private var atmospherePSO: MTLRenderPipelineState?
-    private var saturnRingPSO: MTLRenderPipelineState?
-    private var segmentPSO: MTLRenderPipelineState?
-    private var vesselPSO: MTLRenderPipelineState?
+    // Dual MSAA Scene Pipeline Sets (.rg11b10Float HDR): 4x on Hero, 2x on multi-display Side screens
+    private var heroScenePipelines = ScenePipelineSet()
+    private var sideScenePipelines = ScenePipelineSet()
 
     // Bloom Pipelines (.rg11b10Float HDR)
     private var bloomPrefilterPSO: MTLRenderPipelineState?
@@ -371,7 +400,8 @@ final class HeliosGPUContext: @unchecked Sendable {
         initialHeadlineAtlas: HeliosHeadlineAtlas?
     ) {
         self.device = device
-        self.sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
+        self.heroSampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
+        self.sideSampleCount = device.supportsTextureSampleCount(2) ? 2 : 1
 
         let initEff = initialCamera.effective(at: Date().timeIntervalSince1970)
         self.simLock = OSAllocatedUnfairLock(initialState: SharedSimState(
@@ -392,7 +422,13 @@ final class HeliosGPUContext: @unchecked Sendable {
         loadTextures()
         singleOrbitSegments = Self.buildStaticOrbitSegments(isMultiDisplay: false)
         multiOrbitSegments = Self.buildStaticOrbitSegments(isMultiDisplay: true)
-        self.isOperational = (planetPSO != nil && compositeEDRPSO != nil && compositeSDRPSO != nil && sphereMesh != nil)
+        self.isOperational = (
+            heroScenePipelines.planetPSO != nil
+            && sideScenePipelines.planetPSO != nil
+            && compositeEDRPSO != nil
+            && compositeSDRPSO != nil
+            && sphereMesh != nil
+        )
     }
 
     // MARK: - Lock-Protected State Updates (Called from @MainActor HeliosMetalEngine)
@@ -439,9 +475,26 @@ final class HeliosGPUContext: @unchecked Sendable {
 
         let pxW = Int(drawablePixelSize.width)
         let pxH = Int(drawablePixelSize.height)
-        guard pxW >= 16, pxH >= 16,
-              boundsSize.width > 1, boundsSize.height > 1,
-              targets.ensureSize(device: device, width: pxW, height: pxH, sampleCount: sampleCount),
+        guard pxW >= 16, pxH >= 16, boundsSize.width > 1, boundsSize.height > 1 else { return nil }
+
+        let isMulti = topology.count > 1
+        let useSideQuality = isMulti && !screen.isHeroDisplay
+        let activeSampleCount = useSideQuality ? sideSampleCount : heroSampleCount
+        let scenePSO = useSideQuality ? sideScenePipelines : heroScenePipelines
+
+        let renderDims = HeliosViewRenderTargets.resolvedRenderDimensions(
+            drawableWidth: pxW,
+            drawableHeight: pxH,
+            isHero: screen.isHeroDisplay,
+            isMultiDisplay: isMulti
+        )
+
+        guard targets.ensureSize(
+            device: device,
+            width: renderDims.width,
+            height: renderDims.height,
+            sampleCount: activeSampleCount
+        ),
               let sceneHDR = targets.sceneHDR,
               let depthTex = targets.msaaDepth,
               targets.bloomMips.count == HeliosViewRenderTargets.bloomMipCount
@@ -474,7 +527,6 @@ final class HeliosGPUContext: @unchecked Sendable {
 
         let nowUptime = ProcessInfo.processInfo.systemUptime
         let nowWall = Date().timeIntervalSince1970
-        let isMulti = topology.count > 1
         let layout = isMulti ? SolarSystemLayout.multiDisplay : SolarSystemLayout.singleDisplay
 
         let sim = resolveSimulation(nowUptime: nowUptime, nowWall: nowWall, isMulti: isMulti, layout: layout)
@@ -537,7 +589,7 @@ final class HeliosGPUContext: @unchecked Sendable {
             toneParams: SIMD4<Float>(
                 sim.smoothedIntensity,
                 effectiveEDR,
-                0.24,
+                0.27,
                 0.74
             )
         )
@@ -557,9 +609,9 @@ final class HeliosGPUContext: @unchecked Sendable {
             animTime: animTime
         )
 
-        // PASS 1: MSAA HDR Scene Pass (.rg11b10Float)
+        // PASS 1: MSAA HDR Scene Pass (.rg11b10Float; 4x on Hero, 2x on multi-display Side)
         let scenePass = MTLRenderPassDescriptor()
-        if sampleCount > 1, let msaaTex = targets.msaaColor {
+        if activeSampleCount > 1, let msaaTex = targets.msaaColor {
             scenePass.colorAttachments[0].texture = msaaTex
             scenePass.colorAttachments[0].resolveTexture = sceneHDR
             scenePass.colorAttachments[0].loadAction = .clear
@@ -586,7 +638,7 @@ final class HeliosGPUContext: @unchecked Sendable {
             if let cs = clampLinearSampler { enc.setFragmentSamplerState(cs, index: 1) }
 
             // 1.1 Pre-Baked Procedural HDR Milky Way CubeMap (1 sample/px)
-            if let skyPSO = skyboxPSO, let skyCube = milkyWayCubeTexture {
+            if let skyPSO = scenePSO.skyboxPSO, let skyCube = milkyWayCubeTexture {
                 enc.setRenderPipelineState(skyPSO)
                 enc.setDepthStencilState(depthDisabledState)
                 enc.setCullMode(.none)
@@ -595,7 +647,7 @@ final class HeliosGPUContext: @unchecked Sendable {
             }
 
             // 1.2 Celestial Starfield
-            if let starPSO = starPSO, let sBuf = starBuffer, starCount > 0 {
+            if let starPSO = scenePSO.starPSO, let sBuf = starBuffer, starCount > 0 {
                 enc.setRenderPipelineState(starPSO)
                 enc.setDepthStencilState(depthReadOnlyState)
                 enc.setCullMode(.none)
@@ -606,7 +658,7 @@ final class HeliosGPUContext: @unchecked Sendable {
             // 1.3 Instanced 3D Asteroids + Kuiper Bodies (Opaque Solids)
             let beltBuf = isMulti ? multiBeltBuffer : singleBeltBuffer
             let beltCount = isMulti ? multiBeltCount : singleBeltCount
-            if let astPSO = asteroidPSO, let astMesh = asteroidMesh, let bBuf = beltBuf, beltCount > 0 {
+            if let astPSO = scenePSO.asteroidPSO, let astMesh = asteroidMesh, let bBuf = beltBuf, beltCount > 0 {
                 enc.setRenderPipelineState(astPSO)
                 enc.setDepthStencilState(depthOpaqueState)
                 enc.setCullMode(.back)
@@ -627,7 +679,7 @@ final class HeliosGPUContext: @unchecked Sendable {
                 enc.setVertexBuffer(sMesh.vertexBuffer, offset: 0, index: 0)
 
                 // 1.4 Sun Photosphere
-                if let sPSO = sunPSO {
+                if let sPSO = scenePSO.sunPSO {
                     enc.setRenderPipelineState(sPSO)
                     enc.setDepthStencilState(depthOpaqueState)
                     enc.setCullMode(.back)
@@ -656,7 +708,7 @@ final class HeliosGPUContext: @unchecked Sendable {
                 let rawRingN = saturnTiltMat * SIMD4<Float>(0, 1, 0, 0)
                 let saturnRingWorldNormal = simd_normalize(SIMD3<Float>(rawRingN.x, rawRingN.y, rawRingN.z))
 
-                if let pPSO = planetPSO {
+                if let pPSO = scenePSO.planetPSO {
                     enc.setRenderPipelineState(pPSO)
                     enc.setDepthStencilState(depthOpaqueState)
                     enc.setCullMode(.back)
@@ -692,7 +744,7 @@ final class HeliosGPUContext: @unchecked Sendable {
                 }
 
                 // 1.6 Continuous Translucent Ecliptic Dust Belts (depth-tested behind opaque foreground bodies)
-                if let dustPSO = dustBeltPSO {
+                if let dustPSO = scenePSO.dustBeltPSO {
                     enc.setRenderPipelineState(dustPSO)
                     enc.setDepthStencilState(depthReadOnlyState)
                     enc.setCullMode(.none)
@@ -717,7 +769,7 @@ final class HeliosGPUContext: @unchecked Sendable {
                 }
 
                 // 1.7 Earth Floating 3D Cloud Shell (1.016R)
-                if let cPSO = cloudPSO {
+                if let cPSO = scenePSO.cloudPSO {
                     let earth = planets[PlanetBodyID.earth.rawValue]
                     let rot = makePlanetRotationMatrix(earth)
                     let model = simd_float4x4(translation: earth.position) * rot * simd_float4x4(scale: earth.visualRadius * 1.016)
@@ -742,7 +794,7 @@ final class HeliosGPUContext: @unchecked Sendable {
                 }
 
                 // 1.8 Physical Rayleigh/Mie Atmospheric Crescents (1.115R Shell)
-                if let aPSO = atmospherePSO {
+                if let aPSO = scenePSO.atmospherePSO {
                     enc.setRenderPipelineState(aPSO)
                     enc.setDepthStencilState(depthReadOnlyState)
                     enc.setCullMode(.back)
@@ -766,7 +818,7 @@ final class HeliosGPUContext: @unchecked Sendable {
                 }
 
                 // 1.9 3D Saturn Rings (Real Cassini Alpha + Planet Umbra Shadow)
-                if let rPSO = saturnRingPSO, let rMesh = saturnRingMesh {
+                if let rPSO = scenePSO.saturnRingPSO, let rMesh = saturnRingMesh {
                     let model = simd_float4x4(translation: saturnState.position) * saturnTiltMat * simd_float4x4(scale: saturnState.visualRadius)
                     var rUni = PlanetUniforms(
                         modelMatrix: model,
@@ -791,7 +843,7 @@ final class HeliosGPUContext: @unchecked Sendable {
             }
 
             // 1.10 Solar Corona Billboard
-            if let corPSO = coronaPSO {
+            if let corPSO = scenePSO.coronaPSO {
                 enc.setRenderPipelineState(corPSO)
                 enc.setDepthStencilState(depthReadOnlyState)
                 enc.setCullMode(.none)
@@ -799,7 +851,7 @@ final class HeliosGPUContext: @unchecked Sendable {
             }
 
             // 1.11 3D Depth-Tested Orbits, Wakes, & Agent Loops/Trails
-            if let segPSO = segmentPSO, segCount > 0 {
+            if let segPSO = scenePSO.segmentPSO, segCount > 0 {
                 enc.setRenderPipelineState(segPSO)
                 enc.setDepthStencilState(depthReadOnlyState)
                 enc.setCullMode(.none)
@@ -808,7 +860,7 @@ final class HeliosGPUContext: @unchecked Sendable {
             }
 
             // 1.12 Active Agent Spacecraft Sprites
-            if let vPSO = vesselPSO, vesselCount > 0 {
+            if let vPSO = scenePSO.vesselPSO, vesselCount > 0 {
                 enc.setRenderPipelineState(vPSO)
                 enc.setDepthStencilState(depthReadOnlyState)
                 enc.setCullMode(.none)
@@ -1080,25 +1132,42 @@ final class HeliosGPUContext: @unchecked Sendable {
         let vDesc = MeshVertex.makeVertexDescriptor()
         let hdrFormat = HeliosViewRenderTargets.hdrPixelFormat
 
-        func makeScenePSO(
-            _ vName: String,
-            _ fName: String,
-            hasVertexDesc: Bool = true,
-            blend: BlendMode = .opaque
-        ) -> MTLRenderPipelineState? {
-            guard let vf = library.makeFunction(name: vName),
-                  let ff = library.makeFunction(name: fName)
-            else { return nil }
-            let desc = MTLRenderPipelineDescriptor()
-            desc.label = "\(vName)->\(fName)"
-            desc.vertexFunction = vf
-            desc.fragmentFunction = ff
-            if hasVertexDesc { desc.vertexDescriptor = vDesc }
-            desc.rasterSampleCount = sampleCount
-            desc.colorAttachments[0].pixelFormat = hdrFormat
-            desc.depthAttachmentPixelFormat = .depth32Float
-            applyBlend(blend, to: desc.colorAttachments[0])
-            return try? device.makeRenderPipelineState(descriptor: desc)
+        func makeScenePipelineSet(sampleCount: Int) -> ScenePipelineSet {
+            func makeScenePSO(
+                _ vName: String,
+                _ fName: String,
+                hasVertexDesc: Bool = true,
+                blend: BlendMode = .opaque
+            ) -> MTLRenderPipelineState? {
+                guard let vf = library.makeFunction(name: vName),
+                      let ff = library.makeFunction(name: fName)
+                else { return nil }
+                let desc = MTLRenderPipelineDescriptor()
+                desc.label = "\(vName)->\(fName) (\(sampleCount)x)"
+                desc.vertexFunction = vf
+                desc.fragmentFunction = ff
+                if hasVertexDesc { desc.vertexDescriptor = vDesc }
+                desc.rasterSampleCount = sampleCount
+                desc.colorAttachments[0].pixelFormat = hdrFormat
+                desc.depthAttachmentPixelFormat = .depth32Float
+                applyBlend(blend, to: desc.colorAttachments[0])
+                return try? device.makeRenderPipelineState(descriptor: desc)
+            }
+
+            return ScenePipelineSet(
+                skyboxPSO: makeScenePSO("fullscreenVertex", "skyboxFragment", hasVertexDesc: false, blend: .opaque),
+                starPSO: makeScenePSO("starVertex", "starFragment", hasVertexDesc: false, blend: .additive),
+                dustBeltPSO: makeScenePSO("dustBeltVertex", "dustBeltFragment", hasVertexDesc: true, blend: .additive),
+                asteroidPSO: makeScenePSO("asteroidVertex", "asteroidFragment", hasVertexDesc: true, blend: .opaque),
+                sunPSO: makeScenePSO("celestialVertex", "sunFragment", hasVertexDesc: true, blend: .opaque),
+                coronaPSO: makeScenePSO("coronaVertex", "coronaFragment", hasVertexDesc: false, blend: .additive),
+                planetPSO: makeScenePSO("celestialVertex", "planetFragment", hasVertexDesc: true, blend: .opaque),
+                cloudPSO: makeScenePSO("celestialVertex", "cloudFragment", hasVertexDesc: true, blend: .alpha),
+                atmospherePSO: makeScenePSO("celestialVertex", "atmosphereFragment", hasVertexDesc: true, blend: .additive),
+                saturnRingPSO: makeScenePSO("celestialVertex", "saturnRingFragment", hasVertexDesc: true, blend: .alpha),
+                segmentPSO: makeScenePSO("segmentVertex", "segmentFragment", hasVertexDesc: false, blend: .premultiplied),
+                vesselPSO: makeScenePSO("vesselVertex", "vesselFragment", hasVertexDesc: false, blend: .premultiplied)
+            )
         }
 
         func makePostPSO(
@@ -1119,18 +1188,10 @@ final class HeliosGPUContext: @unchecked Sendable {
             return try? device.makeRenderPipelineState(descriptor: desc)
         }
 
-        skyboxPSO = makeScenePSO("fullscreenVertex", "skyboxFragment", hasVertexDesc: false, blend: .opaque)
-        starPSO = makeScenePSO("starVertex", "starFragment", hasVertexDesc: false, blend: .additive)
-        dustBeltPSO = makeScenePSO("dustBeltVertex", "dustBeltFragment", hasVertexDesc: true, blend: .additive)
-        asteroidPSO = makeScenePSO("asteroidVertex", "asteroidFragment", hasVertexDesc: true, blend: .opaque)
-        sunPSO = makeScenePSO("celestialVertex", "sunFragment", hasVertexDesc: true, blend: .opaque)
-        coronaPSO = makeScenePSO("coronaVertex", "coronaFragment", hasVertexDesc: false, blend: .additive)
-        planetPSO = makeScenePSO("celestialVertex", "planetFragment", hasVertexDesc: true, blend: .opaque)
-        cloudPSO = makeScenePSO("celestialVertex", "cloudFragment", hasVertexDesc: true, blend: .alpha)
-        atmospherePSO = makeScenePSO("celestialVertex", "atmosphereFragment", hasVertexDesc: true, blend: .additive)
-        saturnRingPSO = makeScenePSO("celestialVertex", "saturnRingFragment", hasVertexDesc: true, blend: .alpha)
-        segmentPSO = makeScenePSO("segmentVertex", "segmentFragment", hasVertexDesc: false, blend: .premultiplied)
-        vesselPSO = makeScenePSO("vesselVertex", "vesselFragment", hasVertexDesc: false, blend: .premultiplied)
+        heroScenePipelines = makeScenePipelineSet(sampleCount: heroSampleCount)
+        sideScenePipelines = (sideSampleCount == heroSampleCount)
+            ? heroScenePipelines
+            : makeScenePipelineSet(sampleCount: sideSampleCount)
 
         bloomPrefilterPSO = makePostPSO("fullscreenVertex", "bloomPrefilterFragment", pixelFormat: hdrFormat, blend: .opaque)
         bloomDownsamplePSO = makePostPSO("fullscreenVertex", "bloomDownsampleFragment", pixelFormat: hdrFormat, blend: .opaque)

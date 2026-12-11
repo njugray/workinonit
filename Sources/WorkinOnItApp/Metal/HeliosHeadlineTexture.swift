@@ -114,6 +114,7 @@ enum HeliosHeadlineTexture {
             blit.generateMipmaps(for: texture)
             blit.endEncoding()
             cmdBuf.commit()
+            cmdBuf.waitUntilCompleted()
         }
 
         return HeliosHeadlineAtlas(
