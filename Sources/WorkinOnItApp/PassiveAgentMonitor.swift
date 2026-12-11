@@ -446,7 +446,8 @@ actor PassiveAgentMonitor {
     }
 
     private static let coldStartLookback: TimeInterval = 30 * 60
-    private static let watchdogInterval: Duration = .seconds(2)
+    private static let watchdogInterval: Duration = .seconds(3)
+    private static let openHandleProbeInterval: TimeInterval = 6
     private static let processExitGraceInterval: TimeInterval = 20
     private static let activationCatchUpWindow: TimeInterval = 15
     private static let configuredSourcesRefreshInterval: TimeInterval = 60
@@ -462,6 +463,11 @@ actor PassiveAgentMonitor {
     private var isRunning = false
     private var activationGate = ProcessActivationGate(graceInterval: processExitGraceInterval)
     private var lastConfiguredSourcesRefreshAt: Date = .distantPast
+    private var lastWatcherActiveTools: Set<AgentToolKind>?
+    private var lastWatcherSyncAt: Date = .distantPast
+    private var lastOpenHandleProbeAt: Date = .distantPast
+    private var cachedOpenFileLiveKeys: Set<CanonicalSessionKey> = []
+    private var latestPIDsByTool: [AgentToolKind: [pid_t]] = [:]
 
     private var fileToKey: [URL: CanonicalSessionKey] = [:]
     private var codexKnownSessionID: [URL: String] = [:]
@@ -526,17 +532,18 @@ actor PassiveAgentMonitor {
         let now = Date.now
         refreshConfiguredSources(now: now)
 
-        let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
-        let gate = activationGate.update(liveTools: liveTools, now: now)
+        let scan = ProcessLivenessWatchdog.scanActiveAgentTools()
+        latestPIDsByTool = scan.pidsByTool
+        let gate = activationGate.update(liveTools: scan.activeTools, now: now)
         tracker.setLiveProcessTools(Array(gate.activeMonitoredTools))
-        updateFSEventsWatcher(for: gate.activeMonitoredTools)
+        updateFSEventsWatcher(for: gate.activeMonitoredTools, now: now, force: true)
 
         if !gate.activeMonitoredTools.isEmpty {
             scanJSONL(for: gate.activeMonitoredTools, now: now, recentCreditCutoff: nil)
             pollSQLiteSources(for: gate.activeMonitoredTools, now: now, force: true, baselineOnly: true)
             pollSnapshotAndAuxiliarySources(for: gate.activeMonitoredTools, now: now, baselineOnly: true)
         }
-        reconcileAndSweep(now: now, activeTools: gate.activeMonitoredTools)
+        reconcileAndSweep(now: now, activeTools: gate.activeMonitoredTools, forceHandleProbe: true)
         emitIfChanged(now: now, force: true)
 
         periodicTask = Task { [weak self] in
@@ -556,6 +563,11 @@ actor PassiveAgentMonitor {
         watcher?.stop()
         watcher = nil
         activationGate.reset()
+        lastWatcherActiveTools = nil
+        lastWatcherSyncAt = .distantPast
+        lastOpenHandleProbeAt = .distantPast
+        cachedOpenFileLiveKeys.removeAll()
+        latestPIDsByTool.removeAll()
         tracker.setLiveProcessTools([])
         flushVoyageLedgerIfNeeded()
         loopbackSession.invalidateAndCancel()
@@ -565,8 +577,9 @@ actor PassiveAgentMonitor {
         guard isRunning else { return }
         let now = Date.now
 
-        let liveTools = ProcessLivenessWatchdog.detectActiveAgentTools()
-        let gate = activationGate.update(liveTools: liveTools, now: now)
+        let scan = ProcessLivenessWatchdog.scanActiveAgentTools()
+        latestPIDsByTool = scan.pidsByTool
+        let gate = activationGate.update(liveTools: scan.activeTools, now: now)
         tracker.setLiveProcessTools(Array(gate.activeMonitoredTools))
 
         if !gate.newlyActivatedTools.isEmpty
@@ -579,8 +592,12 @@ actor PassiveAgentMonitor {
             drainExpiredTools(gate.newlyExpiredTools, now: now)
         }
 
-        // Sync FSEvents strictly to active + grace-window tools (empty set stops FSEventStream completely).
-        updateFSEventsWatcher(for: gate.activeMonitoredTools)
+        // Sync FSEvents strictly when active tool set changes or on periodic 60s refresh.
+        updateFSEventsWatcher(
+            for: gate.activeMonitoredTools,
+            now: now,
+            force: !gate.newlyActivatedTools.isEmpty || !gate.newlyExpiredTools.isEmpty
+        )
 
         // Immediate catch-up scan for newly started agents so writes prior to FSEvents attachment are never missed.
         if !gate.newlyActivatedTools.isEmpty {
@@ -624,7 +641,11 @@ actor PassiveAgentMonitor {
             voyageDirty = true
             scheduleVoyageSave()
         }
-        reconcileAndSweep(now: .now, activeTools: gate.activeMonitoredTools)
+        reconcileAndSweep(
+            now: .now,
+            activeTools: gate.activeMonitoredTools,
+            forceHandleProbe: !gate.newlyActivatedTools.isEmpty || !gate.newlyExpiredTools.isEmpty
+        )
         emitIfChanged(now: .now, force: false)
     }
 
@@ -717,7 +738,20 @@ actor PassiveAgentMonitor {
         ))
     }
 
-    private func updateFSEventsWatcher(for activeTools: Set<AgentToolKind>) {
+    private func updateFSEventsWatcher(
+        for activeTools: Set<AgentToolKind>,
+        now: Date,
+        force: Bool
+    ) {
+        if !force,
+           let last = lastWatcherActiveTools,
+           last == activeTools,
+           now.timeIntervalSince(lastWatcherSyncAt) < Self.configuredSourcesRefreshInterval {
+            return
+        }
+        lastWatcherActiveTools = activeTools
+        lastWatcherSyncAt = now
+
         guard !activeTools.isEmpty else {
             watcher?.updateWatchedPaths([])
             return
@@ -1447,6 +1481,10 @@ actor PassiveAgentMonitor {
                 else { continue }
 
                 for item in items where item.pathExtension == "db" {
+                    let quickMod = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                    if let quickMod, quickMod < cutoff, !fm.fileExists(atPath: item.path + "-wal") {
+                        continue
+                    }
                     let dbURL = item.resolvingSymlinksInPath().standardizedFileURL
                     guard let mod = ReadOnlySQLiteDatabase.latestModificationDate(forSQLiteFile: dbURL),
                           mod >= cutoff
@@ -2106,25 +2144,59 @@ actor PassiveAgentMonitor {
 
     // MARK: - Reconciliation & Emission
 
-    private func reconcileAndSweep(now: Date, activeTools: Set<AgentToolKind>) {
-        var prefixes: [String] = []
-        if activeTools.contains(.claude) { prefixes.append(roots.claudeProjects.path) }
-        if activeTools.contains(.codex) { prefixes.append(roots.codexSessions.path) }
-        if activeTools.contains(.antigravity) {
-            for agy in roots.antigravityRoots {
-                prefixes.append(agy.brain.path)
-            }
+    private func reconcileAndSweep(
+        now: Date,
+        activeTools: Set<AgentToolKind>,
+        forceHandleProbe: Bool = false
+    ) {
+        let handleProbeTools: [AgentToolKind] = [.claude, .codex, .antigravity]
+        let hasTrackedHandleFiles = fileToKey.values.contains { key in
+            activeTools.contains(key.tool) && handleProbeTools.contains(key.tool)
         }
-        let existingPrefixes = prefixes.filter { FileManager.default.fileExists(atPath: $0) }
 
-        var liveKeys: Set<CanonicalSessionKey> = []
+        // Prune cached live-handle keys for any tools no longer active
+        cachedOpenFileLiveKeys = cachedOpenFileLiveKeys.filter { activeTools.contains($0.tool) }
 
-        if !existingPrefixes.isEmpty && !fileToKey.isEmpty {
-            let openPaths = ProcessLivenessWatchdog.openFilePaths(under: existingPrefixes)
-            for (url, key) in fileToKey where openPaths.contains(url.path) {
-                liveKeys.insert(key)
+        let shouldProbeHandles = hasTrackedHandleFiles && (
+            forceHandleProbe || now.timeIntervalSince(lastOpenHandleProbeAt) >= Self.openHandleProbeInterval
+        )
+        if shouldProbeHandles {
+            lastOpenHandleProbeAt = now
+            var prefixes: [String] = []
+            var targetPIDSet: Set<pid_t> = []
+            if activeTools.contains(.claude) {
+                prefixes.append(roots.claudeProjects.path)
+                targetPIDSet.formUnion(latestPIDsByTool[.claude] ?? [])
             }
+            if activeTools.contains(.codex) {
+                prefixes.append(roots.codexSessions.path)
+                targetPIDSet.formUnion(latestPIDsByTool[.codex] ?? [])
+            }
+            if activeTools.contains(.antigravity) {
+                for agy in roots.antigravityRoots {
+                    prefixes.append(agy.brain.path)
+                }
+                targetPIDSet.formUnion(latestPIDsByTool[.antigravity] ?? [])
+            }
+            let existingPrefixes = prefixes.filter { FileManager.default.fileExists(atPath: $0) }
+            if !existingPrefixes.isEmpty && !targetPIDSet.isEmpty {
+                let openPaths = ProcessLivenessWatchdog.openFilePaths(
+                    under: existingPrefixes,
+                    forPIDs: Array(targetPIDSet)
+                )
+                var freshKeys: Set<CanonicalSessionKey> = []
+                for (url, key) in fileToKey where openPaths.contains(url.path) {
+                    freshKeys.insert(key)
+                }
+                cachedOpenFileLiveKeys = freshKeys
+            } else {
+                cachedOpenFileLiveKeys.removeAll()
+            }
+        } else if !hasTrackedHandleFiles {
+            cachedOpenFileLiveKeys.removeAll()
         }
+
+        var liveKeys = cachedOpenFileLiveKeys
 
         for rec in qwenPIDRegistry.values where ProcessLivenessWatchdog.isProcessAlive(rec.pid) {
             liveKeys.insert(CanonicalSessionKey(tool: .qwen, nativeSessionID: rec.sessionID))

@@ -5,6 +5,15 @@ All notable changes to **workin’ on it（在干着呢）** are documented in t
 
 ---
 
+## [0.5.0-b29] - 2026-12-10
+
+### 性能优化（压平后台智能体轮询 CPU 脉冲）
+- **进程扫描缓存化**：`ProcessLivenessWatchdog` 改用 `PROC_UID_ONLY` 仅拉取当前用户进程，并建立 `(pid, startTime, commHash)` 身份缓存；稳态轮询不再对未变化进程重复执行 `proc_pidpath` 与 `KERN_PROCARGS2` 读取。
+- **句柄对账精准定点化**：`openFilePaths` 仅扫描已命中 Claude / Codex / Antigravity 的目标 PID（不再遍历全系统 Electron / Node / Python 进程），先做零分配路径前缀初筛再解析软链接，消除大量无谓 `realpath()` 系统调用，并将句柄对账周期降为 6 秒。
+- **稳态监听零冗余 I/O**：活跃工具集合不变时跳过重复的目录 `stat` 与工作区缓存 JSON 重解析；过期的 Antigravity 历史对话库通过目录元数据直接跳过；后台看门狗周期调整为 3 秒（活跃事件仍由 FSEvents 0.25s 实时推送）。
+
+---
+
 ## [0.5.0-b28] - 2026-12-10
 
 ### 性能优化（P0 + P1 多屏渲染架构与显存深度优化）
