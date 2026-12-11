@@ -51,7 +51,6 @@ enum PerfDiagnosticsBridge {
         #endif
     }
 
-    @MainActor
     @inline(__always)
     static func recordSkippedFrame(
         displayID: String,
@@ -60,7 +59,7 @@ enum PerfDiagnosticsBridge {
         pixelHeight: Int
     ) {
         #if ENABLE_PERF_DIAGNOSTICS
-        PerfDiagnosticsController.shared.recordSkippedFrame(
+        PerfDiagnosticsController.recordSkippedFrameNonisolated(
             displayID: displayID,
             isHero: isHero,
             pixelWidth: pixelWidth,
@@ -71,7 +70,6 @@ enum PerfDiagnosticsBridge {
         #endif
     }
 
-    @MainActor
     @inline(__always)
     static func attachFrameProbe(
         to commandBuffer: MTLCommandBuffer,
@@ -86,7 +84,7 @@ enum PerfDiagnosticsBridge {
         vesselCount: Int
     ) {
         #if ENABLE_PERF_DIAGNOSTICS
-        PerfDiagnosticsController.shared.attachFrameProbe(
+        PerfDiagnosticsController.attachFrameProbeNonisolated(
             to: commandBuffer,
             device: device,
             displayID: displayID,

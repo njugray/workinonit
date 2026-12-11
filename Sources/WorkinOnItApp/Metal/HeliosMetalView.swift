@@ -1,20 +1,177 @@
 import AppKit
 import Foundation
-import MetalKit
+import Metal
+import os
 import QuartzCore
 import WorkinOnItCore
 
-/// Per-display native Metal rendering view hosting `MTKView`, HDR/EDR configuration,
-/// gesture camera controls on Hero displays, and clean target teardown.
+/// Plain `CAMetalLayer`-backed host view (replaces `MTKView` so `nextDrawable()` never blocks `@MainActor`).
 @MainActor
-final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
+private final class HeliosMetalCanvasView: NSView {
+    override func makeBackingLayer() -> CALayer {
+        let layer = CAMetalLayer()
+        layer.isOpaque = true
+        layer.framebufferOnly = true
+        layer.maximumDrawableCount = 3
+        layer.allowsNextDrawableTimeout = true
+        layer.pixelFormat = .bgra8Unorm_srgb
+        layer.wantsExtendedDynamicRangeContent = false
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        return layer
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var metalLayer: CAMetalLayer? { layer as? CAMetalLayer }
+}
+
+/// Weak proxy breaking the retain cycle between `CADisplayLink` and `HeliosMetalView`.
+@MainActor
+private final class HeliosDisplayLinkProxy: NSObject {
+    weak var owner: HeliosMetalView?
+
+    init(owner: HeliosMetalView) {
+        self.owner = owner
+    }
+
+    @objc func onDisplayLink(_ link: CADisplayLink) {
+        _ = link
+        owner?.handleDisplayLinkTick()
+    }
+}
+
+/// Per-display background render worker owning its own serial `DispatchQueue`,
+/// its own `MTLCommandQueue`, and its own offscreen `HeliosViewRenderTargets`.
+/// Completely isolates each monitor's `nextDrawable()` VSync wait from `@MainActor`
+/// and from all other displays.
+private final class HeliosDisplayRenderWorker: @unchecked Sendable {
+    struct SurfaceMetrics: Sendable {
+        var boundsSize: CGSize
+        var drawablePixelSize: CGSize
+        var edrHeadroom: Float
+    }
+
+    private struct WorkerState {
+        var metrics: SurfaceMetrics
+        var isWorkPending = false
+        var isStopped = false
+    }
+
+    private let gpuContext: HeliosGPUContext
+    private let metalLayer: CAMetalLayer
+    private let commandQueue: MTLCommandQueue
+    private let targets: HeliosViewRenderTargets
+    private let screen: DisplayGeometry
+    private let topology: DisplayTopology
+    private let renderQueue: DispatchQueue
+    private let stateLock: OSAllocatedUnfairLock<WorkerState>
+    private let onHeroLabels: (@Sendable ([HeroAgentLabel]) -> Void)?
+
+    init?(
+        gpuContext: HeliosGPUContext,
+        metalLayer: CAMetalLayer,
+        screen: DisplayGeometry,
+        topology: DisplayTopology,
+        initialMetrics: SurfaceMetrics,
+        onHeroLabels: (@Sendable ([HeroAgentLabel]) -> Void)?
+    ) {
+        guard let queue = gpuContext.device.makeCommandQueue(),
+              let targets = HeliosViewRenderTargets(device: gpuContext.device)
+        else { return nil }
+        queue.label = "Helios Queue (\(screen.id))"
+
+        self.gpuContext = gpuContext
+        self.metalLayer = metalLayer
+        self.commandQueue = queue
+        self.targets = targets
+        self.screen = screen
+        self.topology = topology
+        self.renderQueue = DispatchQueue(
+            label: "io.github.njugray.workinonit.render.\(screen.id)",
+            qos: .userInteractive
+        )
+        self.stateLock = OSAllocatedUnfairLock(initialState: WorkerState(metrics: initialMetrics))
+        self.onHeroLabels = onHeroLabels
+    }
+
+    func updateMetrics(_ metrics: SurfaceMetrics) {
+        stateLock.withLock { state in
+            state.metrics = metrics
+        }
+    }
+
+    /// Ultra-lightweight (<10µs) coalescing trigger invoked from `CADisplayLink` on `@MainActor`.
+    func scheduleFrame() {
+        let shouldDispatch = stateLock.withLock { state -> Bool in
+            guard !state.isStopped, !state.isWorkPending else { return false }
+            state.isWorkPending = true
+            return true
+        }
+        guard shouldDispatch else { return }
+
+        renderQueue.async { [self] in
+            self.executeFrame()
+        }
+    }
+
+    func stop() {
+        stateLock.withLock { state in
+            state.isStopped = true
+        }
+        renderQueue.async { [self] in
+            self.targets.releaseTargets()
+        }
+    }
+
+    private func executeFrame() {
+        defer {
+            stateLock.withLock { state in
+                state.isWorkPending = false
+            }
+        }
+
+        let snapshot = stateLock.withLock { state -> (stopped: Bool, metrics: SurfaceMetrics) in
+            (state.isStopped, state.metrics)
+        }
+        guard !snapshot.stopped else { return }
+
+        let labels = gpuContext.renderFrame(
+            to: metalLayer,
+            commandQueue: commandQueue,
+            targets: targets,
+            screen: screen,
+            topology: topology,
+            boundsSize: snapshot.metrics.boundsSize,
+            drawablePixelSize: snapshot.metrics.drawablePixelSize,
+            edrHeadroom: snapshot.metrics.edrHeadroom
+        )
+
+        if screen.isHeroDisplay, let labels, let onHeroLabels {
+            onHeroLabels(labels)
+        }
+    }
+}
+
+/// Per-display native Metal rendering view hosting a `CAMetalLayer`, on-demand EDR/SDR swapchain,
+/// dedicated per-display background render queue, gesture camera controls on Hero displays,
+/// and clean target teardown.
+@MainActor
+final class HeliosMetalView: NSView, AnimationSurface {
     var view: NSView { self }
 
     private let engine: HeliosMetalEngine
     private let screenGeometry: DisplayGeometry
     private let topology: DisplayTopology
-    private let mtkView: MTKView
-    private var renderTargets: HeliosViewRenderTargets?
+    private let canvasView: HeliosMetalCanvasView
+    private var renderWorker: HeliosDisplayRenderWorker?
+    private var displayLink: CADisplayLink?
+    private var displayLinkProxy: HeliosDisplayLinkProxy?
     private var overlayView: HeliosCameraOverlayView?
     private let onExpandedChanged: ((Bool) -> Void)?
     private var trackingArea: NSTrackingArea?
@@ -38,31 +195,18 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
         self.screenGeometry = screen
         self.topology = displays
         self.onExpandedChanged = onExpandedChanged
-        self.renderTargets = HeliosViewRenderTargets(device: engine.device)
-        self.mtkView = MTKView(frame: CGRect(origin: .zero, size: frame.size), device: engine.device)
+        self.canvasView = HeliosMetalCanvasView(frame: CGRect(origin: .zero, size: frame.size))
 
         super.init(frame: frame)
         engine.updatePreferences(preferences)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
 
-        mtkView.delegate = self
-        mtkView.colorPixelFormat = .rgba16Float
-        mtkView.depthStencilPixelFormat = .invalid
-        mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        mtkView.preferredFramesPerSecond = 60
-        mtkView.enableSetNeedsDisplay = false
-        mtkView.isPaused = false
-        mtkView.autoResizeDrawable = true
-        mtkView.autoresizingMask = [.width, .height]
-
-        if let metalLayer = mtkView.layer as? CAMetalLayer {
-            metalLayer.wantsExtendedDynamicRangeContent = true
-            metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
-            metalLayer.isOpaque = true
-            metalLayer.maximumDrawableCount = 3
+        canvasView.autoresizingMask = [.width, .height]
+        if let metalLayer = canvasView.metalLayer {
+            metalLayer.device = engine.device
         }
-        addSubview(mtkView)
+        addSubview(canvasView)
 
         if screen.isHeroDisplay {
             let overlay = HeliosCameraOverlayView(
@@ -94,6 +238,34 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
                 overlay?.syncFromCamera(force: true)
             }
         }
+
+        if let metalLayer = canvasView.metalLayer {
+            let initScale = max(1.0, screen.scale)
+            let initMetrics = HeliosDisplayRenderWorker.SurfaceMetrics(
+                boundsSize: frame.size,
+                drawablePixelSize: CGSize(
+                    width: max(16, (frame.size.width * initScale).rounded()),
+                    height: max(16, (frame.size.height * initScale).rounded())
+                ),
+                edrHeadroom: 1.0
+            )
+            let heroCallback: (@Sendable ([HeroAgentLabel]) -> Void)? = screen.isHeroDisplay
+                ? { [weak self] labels in
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.isInvalidated else { return }
+                        self.overlayView?.updateAgentLabels(labels)
+                    }
+                }
+                : nil
+            self.renderWorker = HeliosDisplayRenderWorker(
+                gpuContext: engine.gpuContext,
+                metalLayer: metalLayer,
+                screen: screen,
+                topology: displays,
+                initialMetrics: initMetrics,
+                onHeroLabels: heroCallback
+            )
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -119,10 +291,28 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
         trackingArea = area
     }
 
+    override func layout() {
+        super.layout()
+        guard !isInvalidated else { return }
+        syncLayerGeometryAndColorSpace()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard !isInvalidated else { return }
+        syncLayerGeometryAndColorSpace()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard let scale = window?.backingScaleFactor else { return }
-        overlayView?.updateScale(scale)
+        guard !isInvalidated else { return }
+        if window != nil {
+            syncLayerGeometryAndColorSpace()
+            startDisplayLink()
+            renderWorker?.scheduleFrame()
+        } else {
+            stopDisplayLink()
+        }
     }
 
     func updatePreferences(_ preferences: ThemePreferences) {
@@ -141,20 +331,81 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
     func invalidate() {
         guard !isInvalidated else { return }
         isInvalidated = true
+        stopDisplayLink()
+        renderWorker?.stop()
+        renderWorker = nil
         engine.setHighlightedAgent(nil)
-        mtkView.isPaused = true
-        mtkView.delegate = nil
         engine.removeCameraObserver(self)
         if let trackingArea {
             removeTrackingArea(trackingArea)
             self.trackingArea = nil
         }
-        renderTargets?.releaseTargets()
-        renderTargets = nil
         overlayView?.invalidate()
         overlayView?.removeFromSuperview()
         overlayView = nil
-        mtkView.removeFromSuperview()
+        canvasView.removeFromSuperview()
+    }
+
+    // MARK: - DisplayLink & On-Demand EDR/SDR Swapchain Configuration
+
+    private func syncLayerGeometryAndColorSpace() {
+        guard let metalLayer = canvasView.metalLayer else { return }
+
+        let scale = window?.backingScaleFactor ?? CGFloat(max(1.0, screenGeometry.scale))
+        overlayView?.updateScale(scale)
+
+        let boundsSize = canvasView.bounds.size
+        let pxW = max(16, Int((boundsSize.width * scale).rounded()))
+        let pxH = max(16, Int((boundsSize.height * scale).rounded()))
+
+        if abs(metalLayer.contentsScale - scale) > 0.001 {
+            metalLayer.contentsScale = scale
+        }
+        let targetDrawableSize = CGSize(width: pxW, height: pxH)
+        if Int(metalLayer.drawableSize.width) != pxW || Int(metalLayer.drawableSize.height) != pxH {
+            metalLayer.drawableSize = targetDrawableSize
+        }
+
+        // On-demand HDR: only allocate 64-bit .rgba16Float swapchains on true EDR displays (e.g., XDR).
+        // Standard SDR displays use 32-bit .bgra8Unorm_srgb (halving swapchain VRAM & memory bandwidth).
+        let rawEDR = Float(window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1.0)
+        let useEDR = rawEDR > 1.05
+        let targetFormat: MTLPixelFormat = useEDR ? .rgba16Float : .bgra8Unorm_srgb
+        if metalLayer.pixelFormat != targetFormat {
+            metalLayer.pixelFormat = targetFormat
+            metalLayer.wantsExtendedDynamicRangeContent = useEDR
+            metalLayer.colorspace = CGColorSpace(
+                name: useEDR ? CGColorSpace.extendedLinearSRGB : CGColorSpace.sRGB
+            )
+        }
+
+        renderWorker?.updateMetrics(HeliosDisplayRenderWorker.SurfaceMetrics(
+            boundsSize: boundsSize,
+            drawablePixelSize: targetDrawableSize,
+            edrHeadroom: useEDR ? min(max(rawEDR, 1.0), 1.42) : 1.0
+        ))
+    }
+
+    private func startDisplayLink() {
+        stopDisplayLink()
+        guard window != nil, !isInvalidated else { return }
+        let proxy = HeliosDisplayLinkProxy(owner: self)
+        let link = self.displayLink(target: proxy, selector: #selector(HeliosDisplayLinkProxy.onDisplayLink(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        self.displayLinkProxy = proxy
+        self.displayLink = link
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        displayLinkProxy = nil
+    }
+
+    fileprivate func handleDisplayLinkTick() {
+        guard !isInvalidated else { return }
+        renderWorker?.scheduleFrame()
     }
 
     // MARK: - Pointer & Gesture Camera Control (Hero Display)
@@ -229,33 +480,5 @@ final class HeliosMetalView: NSView, AnimationSurface, MTKViewDelegate {
         engine.updateCamera({ state in
             state.zoom = HeliosCameraState.clampZoom(state.zoom * (1.0 + Double(event.magnification)))
         }, persist: event.phase == .ended)
-    }
-
-    // MARK: - MTKViewDelegate
-
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        guard !isInvalidated, Int(size.width) >= 16, Int(size.height) >= 16 else { return }
-        _ = renderTargets?.ensureSize(
-            device: engine.device,
-            width: Int(size.width),
-            height: Int(size.height),
-            sampleCount: engine.sampleCount
-        )
-    }
-
-    func draw(in view: MTKView) {
-        guard !isInvalidated, let targets = renderTargets else { return }
-        let rawEDR = Float(window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1.0)
-        let clampedEDR = min(max(rawEDR, 1.0), 1.42)
-        let labels = engine.render(
-            to: view,
-            targets: targets,
-            screen: screenGeometry,
-            topology: topology,
-            edrHeadroom: clampedEDR
-        )
-        if screenGeometry.isHeroDisplay, let labels {
-            overlayView?.updateAgentLabels(labels)
-        }
     }
 }

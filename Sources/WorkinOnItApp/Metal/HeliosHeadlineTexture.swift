@@ -5,7 +5,7 @@ import Metal
 import WorkinOnItCore
 
 /// Mipmapped CoreText vector glyph atlas for native Metal optical headline rendering.
-struct HeliosHeadlineAtlas {
+struct HeliosHeadlineAtlas: @unchecked Sendable {
     let texture: MTLTexture
     let glyphMinV: Float
     let glyphMaxV: Float

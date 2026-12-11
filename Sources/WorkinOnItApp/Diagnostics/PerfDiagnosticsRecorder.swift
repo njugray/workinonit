@@ -4,6 +4,7 @@ import AppKit
 import Darwin
 import Foundation
 import Metal
+import os
 import WorkinOnItCore
 
 /// Opt-in, pre-release performance diagnostics subsystem.
@@ -13,6 +14,10 @@ import WorkinOnItCore
 @MainActor
 final class PerfDiagnosticsController: NSObject {
     static let shared = PerfDiagnosticsController()
+
+    /// Thread-safe mirror of the active session recorder so per-display Metal render queues
+    /// can attach probes without hopping onto `@MainActor`.
+    nonisolated private static let activeRecorderSlot = OSAllocatedUnfairLock<PerfSessionRecorder?>(initialState: nil)
 
     private static let enabledDefaultsKey = "perfDiagnostics.enabled.v1"
     private static let maxRetainedSessions = 20
@@ -26,7 +31,11 @@ final class PerfDiagnosticsController: NSObject {
 
     private var screensaverActive = false
     private var currentTopology: DisplayTopology?
-    private var activeRecorder: PerfSessionRecorder?
+    private var activeRecorder: PerfSessionRecorder? {
+        didSet {
+            Self.activeRecorderSlot.withLock { $0 = activeRecorder }
+        }
+    }
     private var lastSummaryURL: URL?
     private var lastJSONLURL: URL?
 
@@ -156,13 +165,13 @@ final class PerfDiagnosticsController: NSObject {
         updateMenuState()
     }
 
-    func recordSkippedFrame(
+    nonisolated static func recordSkippedFrameNonisolated(
         displayID: String,
         isHero: Bool,
         pixelWidth: Int,
         pixelHeight: Int
     ) {
-        guard let recorder = activeRecorder else { return }
+        guard let recorder = activeRecorderSlot.withLock({ $0 }) else { return }
         recorder.recordSkippedFrame(
             displayID: displayID,
             isHero: isHero,
@@ -171,7 +180,7 @@ final class PerfDiagnosticsController: NSObject {
         )
     }
 
-    func attachFrameProbe(
+    nonisolated static func attachFrameProbeNonisolated(
         to commandBuffer: MTLCommandBuffer,
         device: MTLDevice,
         displayID: String,
@@ -183,7 +192,7 @@ final class PerfDiagnosticsController: NSObject {
         zoom: Float,
         vesselCount: Int
     ) {
-        guard let recorder = activeRecorder else { return }
+        guard let recorder = activeRecorderSlot.withLock({ $0 }) else { return }
         recorder.attachFrameProbe(
             to: commandBuffer,
             device: device,

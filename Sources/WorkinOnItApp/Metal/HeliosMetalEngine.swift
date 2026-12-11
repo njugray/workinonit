@@ -3,6 +3,7 @@ import Foundation
 import Metal
 import MetalKit
 import os
+import QuartzCore
 import simd
 import WorkinOnItCore
 
@@ -73,11 +74,13 @@ private final class HeliosFrameSlotGate: Sendable {
     }
 }
 
-/// Shared render targets owned per display `HeliosMetalView`, rebuilt automatically on resize or invalidation.
-@MainActor
+/// Per-display offscreen HDR render targets & triple-buffered dynamic instance buffers.
+/// Accessed exclusively from the owning display's serial background render queue.
 final class HeliosViewRenderTargets {
+    /// 32-bit packed HDR float (4 B/px vs 8 B/px for rgba16Float) halves offscreen VRAM & bandwidth.
+    static let hdrPixelFormat: MTLPixelFormat = .rg11b10Float
     static let bloomMipCount = 5
-    nonisolated static let maxInflightFrames = 3
+    static let maxInflightFrames = 3
     static let maxSegments = 6144
     static let maxVessels = 32
 
@@ -116,15 +119,15 @@ final class HeliosViewRenderTargets {
         self.vesselBuffers = ves
     }
 
-    nonisolated func tryAcquireFrameSlot() -> Bool {
+    func tryAcquireFrameSlot() -> Bool {
         slotGate.tryAcquire()
     }
 
-    nonisolated func releaseFrameSlot() {
+    func releaseFrameSlot() {
         slotGate.release()
     }
 
-    nonisolated func attachFrameCompletion(to commandBuffer: MTLCommandBuffer) {
+    func attachFrameCompletion(to commandBuffer: MTLCommandBuffer) {
         slotGate.attachRelease(to: commandBuffer)
     }
 
@@ -153,9 +156,9 @@ final class HeliosViewRenderTargets {
         let isAppleSilicon = device.supportsFamily(.apple1)
         let depthStorage: MTLStorageMode = isAppleSilicon ? .memoryless : .private
 
-        // Scene resolved HDR target (1x, .rgba16Float)
+        // Scene resolved HDR target (1x, .rg11b10Float)
         let hdrDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
+            pixelFormat: Self.hdrPixelFormat,
             width: w,
             height: h,
             mipmapped: false
@@ -168,7 +171,7 @@ final class HeliosViewRenderTargets {
         var msaaTex: MTLTexture?
         if sampleCount > 1 {
             let msaaDesc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba16Float,
+                pixelFormat: Self.hdrPixelFormat,
                 width: w,
                 height: h,
                 mipmapped: false
@@ -203,7 +206,7 @@ final class HeliosViewRenderTargets {
             mw = max(1, mw / 2)
             mh = max(1, mh / 2)
             let bDesc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba16Float,
+                pixelFormat: Self.hdrPixelFormat,
                 width: mw,
                 height: mh,
                 mipmapped: false
@@ -235,26 +238,70 @@ final class HeliosViewRenderTargets {
     }
 }
 
-/// Projected 2D Hero-screen label descriptor for one active Agent vessel.
-struct HeroAgentLabel {
+/// Projected 2D Hero-screen label descriptor for one active Agent vessel (pure value-type Sendable).
+struct HeroAgentLabel: Sendable {
     let label: String
     let point: CGPoint
-    let srgbColor: NSColor
+    let srgbRed: CGFloat
+    let srgbGreen: CGFloat
+    let srgbBlue: CGFloat
     let state: AgentSessionState
     let isHighlighted: Bool
     let isDimmed: Bool
+
+    var srgbColor: NSColor {
+        NSColor(srgbRed: srgbRed, green: srgbGreen, blue: srgbBlue, alpha: 1.0)
+    }
 }
 
-/// Single shared macOS 14+ Metal 3D Solar System renderer managing GPU meshes, 2K NASA textures,
-/// multi-display camera sync, and 5-level HDR Dual-Kawase optical bloom.
-@MainActor
-final class HeliosMetalEngine {
-    let device: MTLDevice
-    let commandQueue: MTLCommandQueue
-    let sampleCount: Int
-    private(set) var isOperational: Bool = false
+/// Thread-safe, non-MainActor Metal rendering context shared across all per-display render queues.
+/// Immutable GPU pipelines, meshes, and textures are read concurrently with zero MainActor stalls;
+/// dynamic simulation & per-frame ephemeris caching are coordinated via a lightweight unfair lock.
+final class HeliosGPUContext: @unchecked Sendable {
+    private struct SharedSimState {
+        var cameraState: HeliosCameraState
+        var snapshot: AgentStatusSnapshot = .empty()
+        var snapshotSequence: UInt64 = 0
+        var highlightedTool: AgentToolKind?
+        var showHeadline: Bool = true
+        var headlineAtlas: HeliosHeadlineAtlas?
 
-    // Pipelines
+        var smoothedIntensity: Float = 0.24
+        var smoothedZoom: Float
+        var smoothedYawDeg: Float
+        var smoothedPitchDeg: Float
+        var lastSimUpdateUptime: TimeInterval = 0
+
+        // Per-frame ephemeris & vessel cache shared across all displays firing within the same tick
+        var cachedSimUptime: TimeInterval = -1
+        var cachedIsMulti: Bool = false
+        var cachedSnapshotSequence: UInt64 = 0
+        var cachedHighlightedTool: AgentToolKind?
+        var cachedPlanets: [PlanetRenderState] = []
+        var cachedVessels: [AgentVesselPose] = []
+    }
+
+    private struct ResolvedFrameSim {
+        let animTime: Double
+        let smoothedIntensity: Float
+        let smoothedZoom: Float
+        let smoothedYawDeg: Float
+        let smoothedPitchDeg: Float
+        let autoRotate: Bool
+        let showHeadline: Bool
+        let headlineAtlas: HeliosHeadlineAtlas?
+        let planets: [PlanetRenderState]
+        let vessels: [AgentVesselPose]
+    }
+
+    let device: MTLDevice
+    let sampleCount: Int
+    let isOperational: Bool
+
+    private let simLock: OSAllocatedUnfairLock<SharedSimState>
+    private let launchMonotonicTime: TimeInterval = ProcessInfo.processInfo.systemUptime
+
+    // Scene Pipelines (.rg11b10Float HDR)
     private var skyboxPSO: MTLRenderPipelineState?
     private var starPSO: MTLRenderPipelineState?
     private var dustBeltPSO: MTLRenderPipelineState?
@@ -268,11 +315,16 @@ final class HeliosMetalEngine {
     private var segmentPSO: MTLRenderPipelineState?
     private var vesselPSO: MTLRenderPipelineState?
 
+    // Bloom Pipelines (.rg11b10Float HDR)
     private var bloomPrefilterPSO: MTLRenderPipelineState?
     private var bloomDownsamplePSO: MTLRenderPipelineState?
     private var bloomUpsamplePSO: MTLRenderPipelineState?
-    private var compositePSO: MTLRenderPipelineState?
-    private var headlinePSO: MTLRenderPipelineState?
+
+    // Final Composite & Headline Pipelines for both EDR (.rgba16Float) and SDR (.bgra8Unorm_srgb) displays
+    private var compositeEDRPSO: MTLRenderPipelineState?
+    private var compositeSDRPSO: MTLRenderPipelineState?
+    private var headlineEDRPSO: MTLRenderPipelineState?
+    private var headlineSDRPSO: MTLRenderPipelineState?
 
     // Depth & Samplers
     private var depthOpaqueState: MTLDepthStencilState?
@@ -297,6 +349,10 @@ final class HeliosMetalEngine {
     private var multiBeltBuffer: MTLBuffer?
     private var multiBeltCount: Int = 0
 
+    // Pre-baked static planetary orbit ring segments (copied per frame instead of recomputing 3,000 trig calls)
+    private var singleOrbitSegments: [SegmentInstance] = []
+    private var multiOrbitSegments: [SegmentInstance] = []
+
     // Loaded 2K NASA/SSS Textures
     private var planetAlbedoTextures: [MTLTexture?] = []
     private var sunTexture: MTLTexture?
@@ -307,160 +363,84 @@ final class HeliosMetalEngine {
     private var saturnRingTexture: MTLTexture?
     private var fallbackWhiteTexture: MTLTexture?
     private var fallbackNormalTexture: MTLTexture?
-    private var currentHeadlineText: String = ThemePreferences.defaultHeadline
-    private var showHeadline: Bool = true
-    private var headlineAtlas: HeliosHeadlineAtlas?
 
-    // Shared Dynamic Simulation State
-    private(set) var cameraState: HeliosCameraState = HeliosCameraState.load()
-    private var currentSnapshot: AgentStatusSnapshot = .empty()
-    private var highlightedTool: AgentToolKind?
-    private var smoothedIntensity: Float = 0.24
-    private var smoothedZoom: Float = 1.0
-    private var smoothedYawDeg: Float = 0.0
-    private var smoothedPitchDeg: Float = 32.0
-    private var lastSimUpdateUptime: TimeInterval = 0
-    private let launchMonotonicTime: TimeInterval = ProcessInfo.processInfo.systemUptime
-    private var cameraObservers: [ObjectIdentifier: (HeliosCameraState) -> Void] = [:]
-    private var cameraSaveDebounceTask: Task<Void, Never>?
-
-    init?() {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue()
-        else { return nil }
-
+    init?(
+        device: MTLDevice,
+        setupQueue: MTLCommandQueue,
+        initialCamera: HeliosCameraState,
+        initialHeadlineAtlas: HeliosHeadlineAtlas?
+    ) {
         self.device = device
-        self.commandQueue = queue
         self.sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
 
-        let initEff = cameraState.effective(at: Date().timeIntervalSince1970)
-        self.smoothedZoom = initEff.zoom
-        self.smoothedYawDeg = initEff.yawDeg
-        self.smoothedPitchDeg = initEff.pitchDeg
+        let initEff = initialCamera.effective(at: Date().timeIntervalSince1970)
+        self.simLock = OSAllocatedUnfairLock(initialState: SharedSimState(
+            cameraState: initialCamera,
+            headlineAtlas: initialHeadlineAtlas,
+            smoothedZoom: initEff.zoom,
+            smoothedYawDeg: initEff.yawDeg,
+            smoothedPitchDeg: initEff.pitchDeg
+        ))
 
         guard let library = Self.loadShaderLibrary(device: device) else {
             self.isOperational = false
             return nil
         }
 
-        buildStates(library: library)
+        buildStates(library: library, setupQueue: setupQueue)
         buildSharedGeometry()
         loadTextures()
-        headlineAtlas = HeliosHeadlineTexture.build(
-            device: device,
-            commandQueue: queue,
-            text: currentHeadlineText
-        )
-        self.isOperational = (planetPSO != nil && compositePSO != nil && sphereMesh != nil)
+        singleOrbitSegments = Self.buildStaticOrbitSegments(isMultiDisplay: false)
+        multiOrbitSegments = Self.buildStaticOrbitSegments(isMultiDisplay: true)
+        self.isOperational = (planetPSO != nil && compositeEDRPSO != nil && compositeSDRPSO != nil && sphereMesh != nil)
     }
 
-    // MARK: - Status & Camera State Sync
+    // MARK: - Lock-Protected State Updates (Called from @MainActor HeliosMetalEngine)
 
     func updateStatus(_ snapshot: AgentStatusSnapshot) {
-        currentSnapshot = snapshot
+        simLock.withLock { state in
+            state.snapshot = snapshot
+            state.snapshotSequence &+= 1
+        }
     }
 
     func setHighlightedAgent(_ tool: AgentToolKind?) {
-        highlightedTool = tool
-    }
-
-    func updatePreferences(_ preferences: ThemePreferences) {
-        showHeadline = preferences.showHeadline
-        let nextHeadline = preferences.headlineText
-        guard showHeadline, nextHeadline != currentHeadlineText || headlineAtlas == nil else { return }
-        currentHeadlineText = nextHeadline
-        headlineAtlas = HeliosHeadlineTexture.build(
-            device: device,
-            commandQueue: commandQueue,
-            text: nextHeadline
-        )
-    }
-
-    func addCameraObserver(_ owner: AnyObject, handler: @escaping (HeliosCameraState) -> Void) {
-        cameraObservers[ObjectIdentifier(owner)] = handler
-    }
-
-    func removeCameraObserver(_ owner: AnyObject) {
-        cameraObservers.removeValue(forKey: ObjectIdentifier(owner))
-    }
-
-    func updateCamera(_ mutate: (inout HeliosCameraState) -> Void, persist: Bool = true) {
-        mutate(&cameraState)
-        cameraSaveDebounceTask?.cancel()
-        if persist {
-            cameraState.save()
-        } else {
-            cameraSaveDebounceTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled, let self else { return }
-                self.cameraState.save()
-            }
-        }
-        for handler in cameraObservers.values {
-            handler(cameraState)
+        simLock.withLock { state in
+            state.highlightedTool = tool
         }
     }
 
-    func resetCamera() {
-        updateCamera { state in
-            state = .default
+    func updateCamera(_ camera: HeliosCameraState) {
+        simLock.withLock { state in
+            state.cameraState = camera
         }
     }
 
-    func currentEffectiveCamera(now wallTime: TimeInterval = Date().timeIntervalSince1970) -> (zoom: Float, yawDeg: Float, pitchDeg: Float) {
-        cameraState.effective(at: wallTime)
+    func updateHeadline(show: Bool, atlas: HeliosHeadlineAtlas?) {
+        simLock.withLock { state in
+            state.showHeadline = show
+            state.headlineAtlas = atlas
+        }
     }
 
-    // MARK: - Rendering Entry Point
+    // MARK: - Per-Display Background Rendering Entry Point (Non-MainActor)
 
-    func render(
-        to view: MTKView,
+    func renderFrame(
+        to metalLayer: CAMetalLayer,
+        commandQueue: MTLCommandQueue,
         targets: HeliosViewRenderTargets,
         screen: DisplayGeometry,
         topology: DisplayTopology,
+        boundsSize: CGSize,
+        drawablePixelSize: CGSize,
         edrHeadroom: Float
     ) -> [HeroAgentLabel]? {
         guard isOperational else { return nil }
 
-        let nowUptime = ProcessInfo.processInfo.systemUptime
-        let nowWall = Date().timeIntervalSince1970
-        let animTime = max(0.0, nowUptime - launchMonotonicTime)
-
-        // Advance smoothed camera & ambient intensity using monotonic clock and frame-rate-independent exponential damping
-        if nowUptime - lastSimUpdateUptime > 0.0005 || lastSimUpdateUptime == 0 {
-            let dt = lastSimUpdateUptime == 0 ? (1.0 / 60.0) : min(0.1, max(0.0005, nowUptime - lastSimUpdateUptime))
-            lastSimUpdateUptime = nowUptime
-
-            let targetIntensity: Float = switch currentSnapshot.summary.overallState {
-            case .idle, .noSource: 0.24
-            default: Float(max(0.45, min(1.0, currentSnapshot.summary.intensity)))
-            }
-            let intDamp = Float(1.0 - exp(-3.0 * dt))
-            smoothedIntensity += (targetIntensity - smoothedIntensity) * intDamp
-
-            let eff = cameraState.effective(at: nowWall)
-            let camDamp = Float(1.0 - exp(-12.0 * dt))
-            smoothedZoom += (eff.zoom - smoothedZoom) * camDamp
-
-            var yawDiff = eff.yawDeg - smoothedYawDeg
-            if yawDiff > 180 { yawDiff -= 360 }
-            if yawDiff < -180 { yawDiff += 360 }
-            let pitchDiff = eff.pitchDeg - smoothedPitchDeg
-
-            if cameraState.autoRotate && abs(yawDiff) < 1.2 && abs(pitchDiff) < 1.2 {
-                // Once settled into continuous auto-orbit, follow analytical curve directly with zero lag jitter
-                smoothedYawDeg = eff.yawDeg
-                smoothedPitchDeg = eff.pitchDeg
-            } else {
-                smoothedYawDeg = Float(HeliosCameraState.wrapDeg180(Double(smoothedYawDeg + yawDiff * camDamp)))
-                smoothedPitchDeg += pitchDiff * camDamp
-            }
-        }
-
-        let drawableSize = view.drawableSize
-        let pxW = Int(drawableSize.width)
-        let pxH = Int(drawableSize.height)
+        let pxW = Int(drawablePixelSize.width)
+        let pxH = Int(drawablePixelSize.height)
         guard pxW >= 16, pxH >= 16,
+              boundsSize.width > 1, boundsSize.height > 1,
               targets.ensureSize(device: device, width: pxW, height: pxH, sampleCount: sampleCount),
               let sceneHDR = targets.sceneHDR,
               let depthTex = targets.msaaDepth,
@@ -470,7 +450,7 @@ final class HeliosMetalEngine {
         let targetW = sceneHDR.width
         let targetH = sceneHDR.height
 
-        // Synchronize triple-buffered dynamic buffers without blocking MainActor
+        // Acquire triple-buffered dynamic buffer slot without blocking
         guard targets.tryAcquireFrameSlot() else {
             PerfDiagnosticsBridge.recordSkippedFrame(
                 displayID: screen.id,
@@ -481,32 +461,31 @@ final class HeliosMetalEngine {
             return nil
         }
 
-        guard let renderPassDesc = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable,
+        // Acquiring nextDrawable() runs strictly on THIS display's dedicated background thread,
+        // so one monitor's VSync pacing never stalls @MainActor or any other display.
+        guard let drawable = metalLayer.nextDrawable(),
               let commandBuffer = commandQueue.makeCommandBuffer()
         else {
             targets.releaseFrameSlot()
             return nil
         }
-        commandBuffer.label = "Helios Frame"
+        commandBuffer.label = "Helios Frame (\(screen.id))"
         targets.attachFrameCompletion(to: commandBuffer)
 
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let nowWall = Date().timeIntervalSince1970
         let isMulti = topology.count > 1
         let layout = isMulti ? SolarSystemLayout.multiDisplay : SolarSystemLayout.singleDisplay
-        let nowDate = Date(timeIntervalSince1970: nowWall)
-        let planets = SolarSystemEphemeris.planetStates(at: nowDate, animTime: animTime, isMultiDisplay: isMulti)
-        let vessels = AgentVesselMath.activeVessels(
-            snapshot: currentSnapshot,
-            planets: planets,
-            layout: layout,
-            wallSec: animTime,
-            highlightedTool: highlightedTool
-        )
+
+        let sim = resolveSimulation(nowUptime: nowUptime, nowWall: nowWall, isMulti: isMulti, layout: layout)
+        let animTime = sim.animTime
+        let planets = sim.planets
+        let vessels = sim.vessels
 
         // Camera Eye, View Matrix, and Off-Center Multi-Display Projection Matrix
-        let camYawRad = smoothedYawDeg * .pi / 180.0
-        let camPitchRad = smoothedPitchDeg * .pi / 180.0
-        let camDist = max(0.8, layout.baseCameraDistance / max(smoothedZoom, 0.25))
+        let camYawRad = sim.smoothedYawDeg * .pi / 180.0
+        let camPitchRad = sim.smoothedPitchDeg * .pi / 180.0
+        let camDist = max(0.8, layout.baseCameraDistance / max(sim.smoothedZoom, 0.25))
         let cosP = cos(camPitchRad)
         let sinP = sin(camPitchRad)
         let eye = SIMD3<Float>(
@@ -520,7 +499,6 @@ final class HeliosMetalEngine {
         let farZ: Float = 45.0
 
         // Adapt preview aspect cleanly if rendered inside a non-fullscreen preview window
-        let boundsSize = view.bounds.size
         let isPreviewOverride = abs(Double(boundsSize.width) - screen.width) > 2.0
             || abs(Double(boundsSize.height) - screen.height) > 2.0
         let previewAspect: Float? = (isPreviewOverride && boundsSize.height > 1)
@@ -542,6 +520,9 @@ final class HeliosMetalEngine {
         let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
         let up = simd_cross(right, forward)
 
+        let drawableIsEDR = drawable.texture.pixelFormat == .rgba16Float
+        let effectiveEDR: Float = drawableIsEDR ? min(max(edrHeadroom, 1.0), 1.42) : 1.0
+
         let pointsToPixels = Float(max(1.0, Double(targetW) / max(Double(boundsSize.width), 1.0)))
         var frameUniforms = FrameUniforms(
             viewProj: viewProj,
@@ -554,17 +535,18 @@ final class HeliosMetalEngine {
             projScale: SIMD4<Float>(projMat.columns.0.x, projMat.columns.1.y, nearZ, farZ),
             atmosphereParams: SIMD4<Float>(layout.beltRadius, layout.beltWidth, layout.kuiperRadius, layout.kuiperWidth),
             toneParams: SIMD4<Float>(
-                smoothedIntensity,
-                min(max(edrHeadroom, 1.0), 1.42),
+                sim.smoothedIntensity,
+                effectiveEDR,
                 0.24,
                 0.74
             )
         )
 
-        // Populate dynamic line segments (orbits, wakes, Agent loops/trails) & vessel sprites
+        // Populate dynamic line segments (static orbits memcpy + wakes + Agent loops/trails) & vessel sprites
         let frameBuffers = targets.nextFrameBuffers()
         let segCount = populateSegmentBuffer(
             frameBuffers.segmentBuffer,
+            isMulti: isMulti,
             planets: planets,
             vessels: vessels,
             animTime: animTime
@@ -575,7 +557,7 @@ final class HeliosMetalEngine {
             animTime: animTime
         )
 
-        // PASS 1: 4x MSAA HDR Scene Pass
+        // PASS 1: MSAA HDR Scene Pass (.rg11b10Float)
         let scenePass = MTLRenderPassDescriptor()
         if sampleCount > 1, let msaaTex = targets.msaaColor {
             scenePass.colorAttachments[0].texture = msaaTex
@@ -612,7 +594,7 @@ final class HeliosMetalEngine {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
 
-            // 1.2 Celestial 18k Starfield
+            // 1.2 Celestial Starfield
             if let starPSO = starPSO, let sBuf = starBuffer, starCount > 0 {
                 enc.setRenderPipelineState(starPSO)
                 enc.setDepthStencilState(depthReadOnlyState)
@@ -621,7 +603,7 @@ final class HeliosMetalEngine {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: starCount)
             }
 
-            // 1.3 30,000 Instanced 3D Asteroids + Kuiper Bodies (Opaque Solids)
+            // 1.3 Instanced 3D Asteroids + Kuiper Bodies (Opaque Solids)
             let beltBuf = isMulti ? multiBeltBuffer : singleBeltBuffer
             let beltCount = isMulti ? multiBeltCount : singleBeltCount
             if let astPSO = asteroidPSO, let astMesh = asteroidMesh, let bBuf = beltBuf, beltCount > 0 {
@@ -890,10 +872,17 @@ final class HeliosMetalEngine {
             }
         }
 
-        // PASS 5: Final ACES + Controlled EDR Composite to MTKView Drawable
-        renderPassDesc.colorAttachments[0].loadAction = .dontCare
-        if let compPSO = compositePSO,
-           let enc = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDesc) {
+        // PASS 5: Final ACES + On-Demand EDR/SDR Composite directly to CAMetalLayer Drawable
+        let compositePass = MTLRenderPassDescriptor()
+        compositePass.colorAttachments[0].texture = drawable.texture
+        compositePass.colorAttachments[0].loadAction = .dontCare
+        compositePass.colorAttachments[0].storeAction = .store
+
+        let compPSO = drawableIsEDR ? compositeEDRPSO : compositeSDRPSO
+        let headPSO = drawableIsEDR ? headlineEDRPSO : headlineSDRPSO
+
+        if let compPSO,
+           let enc = commandBuffer.makeRenderCommandEncoder(descriptor: compositePass) {
             enc.label = "Helios Final Composite"
             let drawableW = drawable.texture.width
             let drawableH = drawable.texture.height
@@ -907,9 +896,9 @@ final class HeliosMetalEngine {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
             if screen.isHeroDisplay,
-               showHeadline,
-               let hPSO = headlinePSO,
-               let atlas = headlineAtlas,
+               sim.showHeadline,
+               let hPSO = headPSO,
+               let atlas = sim.headlineAtlas,
                boundsSize.width > 16,
                boundsSize.height > 16 {
                 let viewW = Float(boundsSize.width)
@@ -946,7 +935,7 @@ final class HeliosMetalEngine {
                 var hUni = HeadlineUniforms(
                     rectNDC: SIMD4<Float>(x0, yBot, x1, yTop),
                     sunUvAndGlyphV: SIMD4<Float>(sunU, sunV, atlas.glyphMinV, atlas.glyphMaxV),
-                    params: SIMD4<Float>(viewW / max(viewH, 1.0), 0.38, min(max(edrHeadroom, 1.0), 1.42), 0)
+                    params: SIMD4<Float>(viewW / max(viewH, 1.0), 0.38, effectiveEDR, 0)
                 )
                 enc.setRenderPipelineState(hPSO)
                 enc.setVertexBytes(&hUni, length: MemoryLayout<HeadlineUniforms>.stride, index: 1)
@@ -967,8 +956,8 @@ final class HeliosMetalEngine {
             pixelWidth: targetW,
             pixelHeight: targetH,
             submitUptime: nowUptime,
-            autoRotate: cameraState.autoRotate,
-            zoom: smoothedZoom,
+            autoRotate: sim.autoRotate,
+            zoom: sim.smoothedZoom,
             vesselCount: vessels.count
         )
         commandBuffer.present(drawable)
@@ -976,6 +965,93 @@ final class HeliosMetalEngine {
 
         guard screen.isHeroDisplay else { return [] }
         return projectHeroLabels(vessels: vessels, viewProj: viewProj, viewSize: boundsSize)
+    }
+
+    // MARK: - Shared Simulation & Ephemeris Cache
+
+    private func resolveSimulation(
+        nowUptime: TimeInterval,
+        nowWall: TimeInterval,
+        isMulti: Bool,
+        layout: SolarSystemLayout
+    ) -> ResolvedFrameSim {
+        let animTime = max(0.0, nowUptime - launchMonotonicTime)
+        return simLock.withLock { state in
+            if nowUptime - state.lastSimUpdateUptime > 0.0005 || state.lastSimUpdateUptime == 0 {
+                let dt = state.lastSimUpdateUptime == 0
+                    ? (1.0 / 60.0)
+                    : min(0.1, max(0.0005, nowUptime - state.lastSimUpdateUptime))
+                state.lastSimUpdateUptime = nowUptime
+
+                let targetIntensity: Float = switch state.snapshot.summary.overallState {
+                case .idle, .noSource: 0.24
+                default: Float(max(0.45, min(1.0, state.snapshot.summary.intensity)))
+                }
+                let intDamp = Float(1.0 - exp(-3.0 * dt))
+                state.smoothedIntensity += (targetIntensity - state.smoothedIntensity) * intDamp
+
+                let eff = state.cameraState.effective(at: nowWall)
+                let camDamp = Float(1.0 - exp(-12.0 * dt))
+                state.smoothedZoom += (eff.zoom - state.smoothedZoom) * camDamp
+
+                var yawDiff = eff.yawDeg - state.smoothedYawDeg
+                if yawDiff > 180 { yawDiff -= 360 }
+                if yawDiff < -180 { yawDiff += 360 }
+                let pitchDiff = eff.pitchDeg - state.smoothedPitchDeg
+
+                if state.cameraState.autoRotate && abs(yawDiff) < 1.2 && abs(pitchDiff) < 1.2 {
+                    // Once settled into continuous auto-orbit, follow analytical curve directly with zero lag jitter
+                    state.smoothedYawDeg = eff.yawDeg
+                    state.smoothedPitchDeg = eff.pitchDeg
+                } else {
+                    state.smoothedYawDeg = Float(HeliosCameraState.wrapDeg180(Double(state.smoothedYawDeg + yawDiff * camDamp)))
+                    state.smoothedPitchDeg += pitchDiff * camDamp
+                }
+            }
+
+            // Share planet ephemeris & Agent vessel kinematics across all displays within a 6ms window
+            let cacheValid = !state.cachedPlanets.isEmpty
+                && state.cachedIsMulti == isMulti
+                && state.cachedSnapshotSequence == state.snapshotSequence
+                && state.cachedHighlightedTool == state.highlightedTool
+                && (nowUptime - state.cachedSimUptime) < 0.006
+
+            let planets: [PlanetRenderState]
+            let vessels: [AgentVesselPose]
+            if cacheValid {
+                planets = state.cachedPlanets
+                vessels = state.cachedVessels
+            } else {
+                let nowDate = Date(timeIntervalSince1970: nowWall)
+                planets = SolarSystemEphemeris.planetStates(at: nowDate, animTime: animTime, isMultiDisplay: isMulti)
+                vessels = AgentVesselMath.activeVessels(
+                    snapshot: state.snapshot,
+                    planets: planets,
+                    layout: layout,
+                    wallSec: animTime,
+                    highlightedTool: state.highlightedTool
+                )
+                state.cachedSimUptime = nowUptime
+                state.cachedIsMulti = isMulti
+                state.cachedSnapshotSequence = state.snapshotSequence
+                state.cachedHighlightedTool = state.highlightedTool
+                state.cachedPlanets = planets
+                state.cachedVessels = vessels
+            }
+
+            return ResolvedFrameSim(
+                animTime: animTime,
+                smoothedIntensity: state.smoothedIntensity,
+                smoothedZoom: state.smoothedZoom,
+                smoothedYawDeg: state.smoothedYawDeg,
+                smoothedPitchDeg: state.smoothedPitchDeg,
+                autoRotate: state.cameraState.autoRotate,
+                showHeadline: state.showHeadline,
+                headlineAtlas: state.headlineAtlas,
+                planets: planets,
+                vessels: vessels
+            )
+        }
     }
 
     // MARK: - Private Builders & Geometry Helpers
@@ -1000,8 +1076,9 @@ final class HeliosMetalEngine {
         return nil
     }
 
-    private func buildStates(library: MTLLibrary) {
+    private func buildStates(library: MTLLibrary, setupQueue: MTLCommandQueue) {
         let vDesc = MeshVertex.makeVertexDescriptor()
+        let hdrFormat = HeliosViewRenderTargets.hdrPixelFormat
 
         func makeScenePSO(
             _ vName: String,
@@ -1018,21 +1095,26 @@ final class HeliosMetalEngine {
             desc.fragmentFunction = ff
             if hasVertexDesc { desc.vertexDescriptor = vDesc }
             desc.rasterSampleCount = sampleCount
-            desc.colorAttachments[0].pixelFormat = .rgba16Float
+            desc.colorAttachments[0].pixelFormat = hdrFormat
             desc.depthAttachmentPixelFormat = .depth32Float
             applyBlend(blend, to: desc.colorAttachments[0])
             return try? device.makeRenderPipelineState(descriptor: desc)
         }
 
-        func makePostPSO(_ vName: String, _ fName: String, blend: BlendMode = .opaque) -> MTLRenderPipelineState? {
+        func makePostPSO(
+            _ vName: String,
+            _ fName: String,
+            pixelFormat: MTLPixelFormat,
+            blend: BlendMode = .opaque
+        ) -> MTLRenderPipelineState? {
             guard let vf = library.makeFunction(name: vName),
                   let ff = library.makeFunction(name: fName)
             else { return nil }
             let desc = MTLRenderPipelineDescriptor()
-            desc.label = "\(vName)->\(fName)"
+            desc.label = "\(vName)->\(fName) (\(pixelFormat.rawValue))"
             desc.vertexFunction = vf
             desc.fragmentFunction = ff
-            desc.colorAttachments[0].pixelFormat = .rgba16Float
+            desc.colorAttachments[0].pixelFormat = pixelFormat
             applyBlend(blend, to: desc.colorAttachments[0])
             return try? device.makeRenderPipelineState(descriptor: desc)
         }
@@ -1050,11 +1132,14 @@ final class HeliosMetalEngine {
         segmentPSO = makeScenePSO("segmentVertex", "segmentFragment", hasVertexDesc: false, blend: .premultiplied)
         vesselPSO = makeScenePSO("vesselVertex", "vesselFragment", hasVertexDesc: false, blend: .premultiplied)
 
-        bloomPrefilterPSO = makePostPSO("fullscreenVertex", "bloomPrefilterFragment", blend: .opaque)
-        bloomDownsamplePSO = makePostPSO("fullscreenVertex", "bloomDownsampleFragment", blend: .opaque)
-        bloomUpsamplePSO = makePostPSO("fullscreenVertex", "bloomUpsampleFragment", blend: .additive)
-        compositePSO = makePostPSO("fullscreenVertex", "compositeFragment", blend: .opaque)
-        headlinePSO = makePostPSO("headlineVertex", "headlineFragment", blend: .premultiplied)
+        bloomPrefilterPSO = makePostPSO("fullscreenVertex", "bloomPrefilterFragment", pixelFormat: hdrFormat, blend: .opaque)
+        bloomDownsamplePSO = makePostPSO("fullscreenVertex", "bloomDownsampleFragment", pixelFormat: hdrFormat, blend: .opaque)
+        bloomUpsamplePSO = makePostPSO("fullscreenVertex", "bloomUpsampleFragment", pixelFormat: hdrFormat, blend: .additive)
+
+        compositeEDRPSO = makePostPSO("fullscreenVertex", "compositeFragment", pixelFormat: .rgba16Float, blend: .opaque)
+        compositeSDRPSO = makePostPSO("fullscreenVertex", "compositeFragment", pixelFormat: .bgra8Unorm_srgb, blend: .opaque)
+        headlineEDRPSO = makePostPSO("headlineVertex", "headlineFragment", pixelFormat: .rgba16Float, blend: .premultiplied)
+        headlineSDRPSO = makePostPSO("headlineVertex", "headlineFragment", pixelFormat: .bgra8Unorm_srgb, blend: .premultiplied)
 
         let opaqueD = MTLDepthStencilDescriptor()
         opaqueD.depthCompareFunction = .less
@@ -1089,10 +1174,10 @@ final class HeliosMetalEngine {
         clampD.tAddressMode = .clampToEdge
         clampLinearSampler = device.makeSamplerState(descriptor: clampD)
 
-        bakeProceduralMilkyWayCube(library: library)
+        bakeProceduralMilkyWayCube(library: library, setupQueue: setupQueue)
     }
 
-    private func bakeProceduralMilkyWayCube(library: MTLLibrary) {
+    private func bakeProceduralMilkyWayCube(library: MTLLibrary, setupQueue: MTLCommandQueue) {
         guard let fn = library.makeFunction(name: "bakeMilkyWayCube"),
               let computePSO = try? device.makeComputePipelineState(function: fn)
         else { return }
@@ -1112,7 +1197,7 @@ final class HeliosMetalEngine {
                   levels: 0..<1,
                   slices: 0..<6
               ),
-              let cb = commandQueue.makeCommandBuffer(),
+              let cb = setupQueue.makeCommandBuffer(),
               let enc = cb.makeComputeCommandEncoder()
         else { return }
 
@@ -1125,6 +1210,7 @@ final class HeliosMetalEngine {
         enc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
         enc.endEncoding()
         cb.commit()
+        cb.waitUntilCompleted()
         milkyWayCubeTexture = cube
     }
 
@@ -1223,6 +1309,29 @@ final class HeliosMetalEngine {
             multiBeltBuffer = mb.buffer
             multiBeltCount = mb.count
         }
+    }
+
+    private static func buildStaticOrbitSegments(isMultiDisplay: Bool) -> [SegmentInstance] {
+        let orbitColor = SIMD3<Float>(0.62, 0.68, 0.78)
+        let refPlanets = SolarSystemEphemeris.planetStates(at: Date(timeIntervalSince1970: 0), animTime: 0, isMultiDisplay: isMultiDisplay)
+        var result: [SegmentInstance] = []
+        result.reserveCapacity(1600)
+        for bodyState in refPlanets where bodyState.id != .moon {
+            let r = bodyState.orbitRadius
+            let segs = bodyState.id.rawValue >= 4 ? 256 : 128
+            for s in 0..<segs {
+                let a0 = (Double(s) / Double(segs)) * Double.pi * 2.0
+                let a1 = (Double(s + 1) / Double(segs)) * Double.pi * 2.0
+                let p0 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a0)
+                let p1 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a1)
+                result.append(SegmentInstance(
+                    startAndWidth: SIMD4<Float>(p0.x, p0.y, p0.z, 0.80),
+                    endAndMode: SIMD4<Float>(p1.x, p1.y, p1.z, 0.0),
+                    colorAndAlpha: SIMD4<Float>(orbitColor.x, orbitColor.y, orbitColor.z, 0.032)
+                ))
+            }
+        }
+        return result
     }
 
     private func loadTextures() {
@@ -1357,13 +1466,26 @@ final class HeliosMetalEngine {
 
     private func populateSegmentBuffer(
         _ buffer: MTLBuffer,
+        isMulti: Bool,
         planets: [PlanetRenderState],
         vessels: [AgentVesselPose],
         animTime: Double
     ) -> Int {
         let ptr = buffer.contents().bindMemory(to: SegmentInstance.self, capacity: HeliosViewRenderTargets.maxSegments)
-        var count = 0
         let maxCount = HeliosViewRenderTargets.maxSegments
+        var count = 0
+
+        // Fast memcpy of pre-baked static planetary orbit rings
+        let staticOrbits = isMulti ? multiOrbitSegments : singleOrbitSegments
+        let copyCount = min(staticOrbits.count, maxCount)
+        if copyCount > 0 {
+            staticOrbits.withUnsafeBufferPointer { src in
+                if let base = src.baseAddress {
+                    ptr.update(from: base, count: copyCount)
+                }
+            }
+            count = copyCount
+        }
 
         @inline(__always)
         func append(_ p0: SIMD3<Float>, _ p1: SIMD3<Float>, _ width: Float, _ rgb: SIMD3<Float>, _ alpha: Float, _ boost: Float = 0.0) {
@@ -1376,22 +1498,11 @@ final class HeliosMetalEngine {
             count += 1
         }
 
-        let orbitColor = SIMD3<Float>(0.62, 0.68, 0.78)
         let wakeColor = SIMD3<Float>(0.84, 0.80, 0.72)
 
-        // Planet orbit rings & trailing wakes
+        // Graceful fading orbital wake trailing behind each planet
         for bodyState in planets where bodyState.id != .moon {
             let r = bodyState.orbitRadius
-            let segs = bodyState.id.rawValue >= 4 ? 256 : 128
-            for s in 0..<segs {
-                let a0 = (Double(s) / Double(segs)) * Double.pi * 2.0
-                let a1 = (Double(s + 1) / Double(segs)) * Double.pi * 2.0
-                let p0 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a0)
-                let p1 = SolarSystemEphemeris.eclipticPosition(orbitRadius: r, longitudeRad: a1)
-                append(p0, p1, 0.80, orbitColor, 0.032)
-            }
-
-            // Graceful fading orbital wake trailing behind each planet
             let wakeSteps = 14
             let wakeSpan = 0.34
             for s in 0..<wakeSteps {
@@ -1573,23 +1684,127 @@ final class HeliosMetalEngine {
             // AppKit view coordinates (origin at bottom-left, +Y upward)
             let sy = CGFloat(ndcY * 0.5 + 0.5) * viewSize.height
 
-            let r = powf(max(0, v.rgb.x), 1.0 / 2.2)
-            let g = powf(max(0, v.rgb.y), 1.0 / 2.2)
-            let b = powf(max(0, v.rgb.z), 1.0 / 2.2)
-            let color = NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1.0)
+            let r = CGFloat(powf(max(0, v.rgb.x), 1.0 / 2.2))
+            let g = CGFloat(powf(max(0, v.rgb.y), 1.0 / 2.2))
+            let b = CGFloat(powf(max(0, v.rgb.z), 1.0 / 2.2))
             let text = (v.isHighlighted && v.distanceMeters > 0)
                 ? "\(v.label) · \(VoyageDistanceFormatter.format(meters: v.distanceMeters))"
                 : v.label
             labels.append(HeroAgentLabel(
                 label: text,
                 point: CGPoint(x: sx, y: sy),
-                srgbColor: color,
+                srgbRed: r,
+                srgbGreen: g,
+                srgbBlue: b,
                 state: v.state,
                 isHighlighted: v.isHighlighted,
                 isDimmed: v.isDimmed
             ))
         }
         return labels
+    }
+}
+
+/// MainActor coordinator for camera state, preferences, Agent snapshots, and headline atlas updates.
+/// All Metal rendering executes off-MainActor via `gpuContext` on per-display render queues.
+@MainActor
+final class HeliosMetalEngine {
+    let device: MTLDevice
+    let setupCommandQueue: MTLCommandQueue
+    let gpuContext: HeliosGPUContext
+    var isOperational: Bool { gpuContext.isOperational }
+
+    private var currentHeadlineText: String = ThemePreferences.defaultHeadline
+    private var showHeadline: Bool = true
+    private var headlineAtlas: HeliosHeadlineAtlas?
+
+    private(set) var cameraState: HeliosCameraState = HeliosCameraState.load()
+    private var cameraObservers: [ObjectIdentifier: (HeliosCameraState) -> Void] = [:]
+    private var cameraSaveDebounceTask: Task<Void, Never>?
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let setupQueue = device.makeCommandQueue()
+        else { return nil }
+
+        let initialCamera = HeliosCameraState.load()
+        let initialAtlas = HeliosHeadlineTexture.build(
+            device: device,
+            commandQueue: setupQueue,
+            text: ThemePreferences.defaultHeadline
+        )
+        guard let context = HeliosGPUContext(
+            device: device,
+            setupQueue: setupQueue,
+            initialCamera: initialCamera,
+            initialHeadlineAtlas: initialAtlas
+        ) else { return nil }
+
+        self.device = device
+        self.setupCommandQueue = setupQueue
+        self.cameraState = initialCamera
+        self.headlineAtlas = initialAtlas
+        self.gpuContext = context
+    }
+
+    // MARK: - Status & Camera State Sync
+
+    func updateStatus(_ snapshot: AgentStatusSnapshot) {
+        gpuContext.updateStatus(snapshot)
+    }
+
+    func setHighlightedAgent(_ tool: AgentToolKind?) {
+        gpuContext.setHighlightedAgent(tool)
+    }
+
+    func updatePreferences(_ preferences: ThemePreferences) {
+        showHeadline = preferences.showHeadline
+        let nextHeadline = preferences.headlineText
+        if showHeadline && (nextHeadline != currentHeadlineText || headlineAtlas == nil) {
+            currentHeadlineText = nextHeadline
+            headlineAtlas = HeliosHeadlineTexture.build(
+                device: device,
+                commandQueue: setupCommandQueue,
+                text: nextHeadline
+            )
+        }
+        gpuContext.updateHeadline(show: showHeadline, atlas: headlineAtlas)
+    }
+
+    func addCameraObserver(_ owner: AnyObject, handler: @escaping (HeliosCameraState) -> Void) {
+        cameraObservers[ObjectIdentifier(owner)] = handler
+    }
+
+    func removeCameraObserver(_ owner: AnyObject) {
+        cameraObservers.removeValue(forKey: ObjectIdentifier(owner))
+    }
+
+    func updateCamera(_ mutate: (inout HeliosCameraState) -> Void, persist: Bool = true) {
+        mutate(&cameraState)
+        gpuContext.updateCamera(cameraState)
+        cameraSaveDebounceTask?.cancel()
+        if persist {
+            cameraState.save()
+        } else {
+            cameraSaveDebounceTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self else { return }
+                self.cameraState.save()
+            }
+        }
+        for handler in cameraObservers.values {
+            handler(cameraState)
+        }
+    }
+
+    func resetCamera() {
+        updateCamera { state in
+            state = .default
+        }
+    }
+
+    func currentEffectiveCamera(now wallTime: TimeInterval = Date().timeIntervalSince1970) -> (zoom: Float, yawDeg: Float, pitchDeg: Float) {
+        cameraState.effective(at: wallTime)
     }
 }
 
