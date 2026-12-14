@@ -71,7 +71,7 @@ private final class HeliosDisplayRenderWorker: @unchecked Sendable {
     private let topology: DisplayTopology
     private let renderQueue: DispatchQueue
     private let stateLock: OSAllocatedUnfairLock<WorkerState>
-    private let onHeroLabels: (@Sendable ([HeroAgentLabel]) -> Void)?
+    private let onHeroOverlay: (@Sendable (HeroOverlayFrame) -> Void)?
 
     init?(
         gpuContext: HeliosGPUContext,
@@ -79,7 +79,7 @@ private final class HeliosDisplayRenderWorker: @unchecked Sendable {
         screen: DisplayGeometry,
         topology: DisplayTopology,
         initialMetrics: SurfaceMetrics,
-        onHeroLabels: (@Sendable ([HeroAgentLabel]) -> Void)?
+        onHeroOverlay: (@Sendable (HeroOverlayFrame) -> Void)?
     ) {
         guard let queue = gpuContext.device.makeCommandQueue(),
               let targets = HeliosViewRenderTargets(device: gpuContext.device)
@@ -97,7 +97,7 @@ private final class HeliosDisplayRenderWorker: @unchecked Sendable {
             qos: .userInteractive
         )
         self.stateLock = OSAllocatedUnfairLock(initialState: WorkerState(metrics: initialMetrics))
-        self.onHeroLabels = onHeroLabels
+        self.onHeroOverlay = onHeroOverlay
     }
 
     func updateMetrics(_ metrics: SurfaceMetrics) {
@@ -141,7 +141,7 @@ private final class HeliosDisplayRenderWorker: @unchecked Sendable {
         }
         guard !snapshot.stopped else { return }
 
-        let labels = gpuContext.renderFrame(
+        let overlayFrame = gpuContext.renderFrame(
             to: metalLayer,
             commandQueue: commandQueue,
             targets: targets,
@@ -152,8 +152,8 @@ private final class HeliosDisplayRenderWorker: @unchecked Sendable {
             edrHeadroom: snapshot.metrics.edrHeadroom
         )
 
-        if screen.isHeroDisplay, let labels, let onHeroLabels {
-            onHeroLabels(labels)
+        if screen.isHeroDisplay, let overlayFrame, let onHeroOverlay {
+            onHeroOverlay(overlayFrame)
         }
     }
 }
@@ -249,12 +249,15 @@ final class HeliosMetalView: NSView, AnimationSurface {
                 ),
                 edrHeadroom: 1.0
             )
-            let heroCallback: (@Sendable ([HeroAgentLabel]) -> Void)?
+            let heroCallback: (@Sendable (HeroOverlayFrame) -> Void)?
             if screen.isHeroDisplay {
-                heroCallback = { [weak self] (labels: [HeroAgentLabel]) in
+                heroCallback = { [weak self] (overlay: HeroOverlayFrame) in
                     Task { @MainActor [weak self] in
                         guard let self, !self.isInvalidated else { return }
-                        self.overlayView?.updateAgentLabels(labels)
+                        self.overlayView?.updateAgentLabels(
+                            overlay.labels,
+                            sunScreenPoint: overlay.sunScreenPoint
+                        )
                     }
                 }
             } else {
@@ -266,7 +269,7 @@ final class HeliosMetalView: NSView, AnimationSurface {
                 screen: screen,
                 topology: displays,
                 initialMetrics: initMetrics,
-                onHeroLabels: heroCallback
+                onHeroOverlay: heroCallback
             )
         }
     }

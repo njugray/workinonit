@@ -257,7 +257,8 @@ public enum AgentProcessMatcher {
         if hasToken(["@google/gemini-cli", "gemini-cli"]) || hasCommandStem(["gemini"]) {
             matched.insert(.gemini)
         }
-        if hasToken(["opencode"]) || hasCommandStem(["opencode", "opencode2"]) {
+        if hasToken(["opencode-ai", "/.opencode/", "/opencode/", "opencode/bin/", "opencode/dist/"])
+            || hasCommandStem(["opencode", "opencode2"]) {
             matched.insert(.opencode)
         }
         if hasToken(["@qwen-code/", "qwen-code"]) || hasCommandStem(["qwen"]) {
@@ -269,10 +270,10 @@ public enum AgentProcessMatcher {
         if hasToken(["@kilocode", "kilocode"]) || hasCommandStem(["kilo", "kilocode"]) {
             matched.insert(.kilocode)
         }
-        if hasToken(["mimocode", "mimo-code"]) || hasCommandStem(["mimo", "mimocode"]) {
+        if hasToken(["mimo-code", "/mimocode/", "@mimocode/", "mimocode-"]) || hasCommandStem(["mimo", "mimocode"]) {
             matched.insert(.mimocode)
         }
-        if hasToken(["zcode"]) || hasCommandStem(["zcode"]) {
+        if hasToken(["/zcode/", "/.zcode/", "@zcode/", "zcode-cli"]) || hasCommandStem(["zcode"]) {
             matched.insert(.zcode)
         }
         if hasToken(["saoudrizwan.claude-dev", "/cline", "cline-cli"]) || hasCommandStem(["cline"]) {
@@ -335,7 +336,7 @@ public enum AgentProcessMatcher {
         if hasToken(["codebuff", "freebuff", "manicode"]) || hasCommandStem(["codebuff", "freebuff"]) {
             matched.insert(.codebuff)
         }
-        if hasToken(["openclaude"]) || hasCommandStem(["openclaude"]) {
+        if hasToken(["/openclaude/", "openclaude-cli", "@openclaude/"]) || hasCommandStem(["openclaude"]) {
             matched.insert(.openclaude)
         }
         if hasToken(["reasonix"]) || hasCommandStem(["reasonix"]) {
@@ -356,7 +357,7 @@ public enum AgentProcessMatcher {
         if hasToken(["command-code", "commandcode"]) || hasCommandStem(["command-code", "commandcode"]) {
             matched.insert(.commandcode)
         }
-        if hasToken(["openclaw"]) || hasCommandStem(["openclaw"]) {
+        if hasToken(["/openclaw/", "openclaw-cli", "@openclaw/"]) || hasCommandStem(["openclaw"]) {
             matched.insert(.openclaw)
         }
     }

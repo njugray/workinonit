@@ -224,4 +224,59 @@ final class AgentProcessMatcherTests: XCTestCase {
             [.windsurf]
         )
     }
+
+    func testOpenCodeMatchingRejectsUnrelatedShellAndNodeArgs() {
+        XCTAssertTrue(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 401,
+                executableName: "zsh",
+                executablePath: "/bin/zsh",
+                arguments: ["zsh", "-c", "ls /Users/gray/notes/opencode-summary.txt"]
+            )).isEmpty
+        )
+        XCTAssertTrue(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 402,
+                executableName: "node",
+                executablePath: "/opt/homebrew/bin/node",
+                arguments: ["node", "server.js", "--tag=opencode"]
+            )).isEmpty
+        )
+        XCTAssertTrue(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 403,
+                executableName: "python3",
+                executablePath: "/usr/bin/python3",
+                arguments: ["python3", "-c", "print('opencode')"]
+            )).isEmpty
+        )
+
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 404,
+                executableName: "opencode",
+                executablePath: "/Users/gray/.opencode/bin/opencode",
+                arguments: ["/Users/gray/.opencode/bin/opencode"]
+            )),
+            [.opencode]
+        )
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 405,
+                executableName: "node",
+                executablePath: "/opt/homebrew/bin/node",
+                arguments: ["node", "/Users/gray/.opencode/bin/cli.js"]
+            )),
+            [.opencode]
+        )
+        XCTAssertEqual(
+            AgentProcessMatcher.matchTools(for: ProcessCommandLine(
+                pid: 406,
+                executableName: "node",
+                executablePath: "/opt/homebrew/bin/node",
+                arguments: ["node", "/opt/homebrew/lib/node_modules/opencode-ai/dist/index.js"]
+            )),
+            [.opencode]
+        )
+    }
 }

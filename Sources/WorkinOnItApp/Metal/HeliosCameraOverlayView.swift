@@ -25,26 +25,40 @@ final class HeliosCameraOverlayView: NSView {
 
     private final class LabelSlot {
         let container: CALayer
-        let dot: CALayer
-        let text: CATextLayer
+        let ringLayer: CAShapeLayer
+        let leaderLayer: CAShapeLayer
+        let underlineLayer: CAShapeLayer
+        let textLayer: CATextLayer
         var lastLabel: String = ""
         var lastState: AgentSessionState?
         var lastHighlighted: Bool = false
         var lastDimmed: Bool = false
-        var lastFlipLeft: Bool?
+        var lastSide: Int?
         var lastColor: NSColor?
-        var cachedTextW: CGFloat = 0
+        var lastGeometry: CalloutResolvedLayout?
+        var lastGeomHighlighted: Bool = false
 
-        init(container: CALayer, dot: CALayer, text: CATextLayer) {
+        init(
+            container: CALayer,
+            ringLayer: CAShapeLayer,
+            leaderLayer: CAShapeLayer,
+            underlineLayer: CAShapeLayer,
+            textLayer: CATextLayer
+        ) {
             self.container = container
-            self.dot = dot
-            self.text = text
+            self.ringLayer = ringLayer
+            self.leaderLayer = leaderLayer
+            self.underlineLayer = underlineLayer
+            self.textLayer = textLayer
         }
     }
 
     // Floating Agent labels layer (bottom-left AppKit coordinates)
     private let labelsHostLayer = CALayer()
     private var labelSlots: [LabelSlot] = []
+    private var calloutSolver = AgentCalloutLayoutSolver()
+    private var lastCalloutUptime: TimeInterval = 0
+    private var cachedLabelWidths: [AgentToolKind: (label: String, highlighted: Bool, width: CGFloat)] = [:]
 
     // Unified bottom-right pill bar (default hidden, fades in on mouse activity, hides after 3s stillness)
     private let controlGroupEffectView = NSVisualEffectView()
@@ -74,6 +88,7 @@ final class HeliosCameraOverlayView: NSView {
     private var activityScrollHeightConstraint: NSLayoutConstraint?
 
     // Dynamic state
+    private var showHeadline: Bool = true
     private var latestSnapshot: AgentStatusSnapshot = .empty()
     private var activePanel: ActivePanel = .none
     private var controlsVisible = false
@@ -105,7 +120,7 @@ final class HeliosCameraOverlayView: NSView {
         self.onRequestUnlock = onRequestUnlock
         self.exitShortcutTitle = exitShortcutTitle
         self.onExpandedChanged = onExpandedChanged
-        _ = preferences
+        self.showHeadline = preferences.showHeadline
         super.init(frame: frame)
 
         wantsLayer = true
@@ -140,8 +155,17 @@ final class HeliosCameraOverlayView: NSView {
         return nil
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if (!activityPanelEffectView.isHidden && activityPanelEffectView.frame.contains(pt))
+            || (!cameraPanelEffectView.isHidden && cameraPanelEffectView.frame.contains(pt)) {
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
     func updatePreferences(_ preferences: ThemePreferences) {
-        _ = preferences
+        self.showHeadline = preferences.showHeadline
     }
 
     func updateStatus(_ snapshot: AgentStatusSnapshot) {
@@ -167,6 +191,9 @@ final class HeliosCameraOverlayView: NSView {
         controlsHideTask?.cancel()
         controlsHideTask = nil
         setHoveredTool(nil)
+        calloutSolver.reset()
+        lastCalloutUptime = 0
+        cachedLabelWidths.removeAll()
     }
 
     func updateScale(_ scale: CGFloat) {
@@ -174,8 +201,10 @@ final class HeliosCameraOverlayView: NSView {
         labelsHostLayer.contentsScale = clamped
         for slot in labelSlots {
             slot.container.contentsScale = clamped
-            slot.dot.contentsScale = clamped
-            slot.text.contentsScale = clamped
+            slot.ringLayer.contentsScale = clamped
+            slot.leaderLayer.contentsScale = clamped
+            slot.underlineLayer.contentsScale = clamped
+            slot.textLayer.contentsScale = clamped
         }
         cameraAccentLayer.contentsScale = clamped
         activityAccentLayer.contentsScale = clamped
@@ -198,61 +227,143 @@ final class HeliosCameraOverlayView: NSView {
         autoRotateSwitch.state = cam.autoRotate ? .on : .off
     }
 
-    func updateAgentLabels(_ labels: [HeroAgentLabel]) {
+    func updateAgentLabels(_ labels: [HeroAgentLabel], sunScreenPoint: CGPoint? = nil) {
         let viewW = bounds.width
         let viewH = bounds.height
         let scale = max(1.0, window?.backingScaleFactor ?? labelsHostLayer.contentsScale)
-        let textH: CGFloat = 16
+        let textH: CGFloat = 16.0
+
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let dt: Double
+        if lastCalloutUptime > 0 {
+            dt = max(0.001, min(0.05, nowUptime - lastCalloutUptime))
+        } else {
+            dt = 1.0 / 60.0
+        }
+        lastCalloutUptime = nowUptime
+
+        var uniqueLabels: [HeroAgentLabel] = []
+        uniqueLabels.reserveCapacity(labels.count)
+        var seenTools: Set<AgentToolKind> = []
+        seenTools.reserveCapacity(labels.count)
+        for item in labels where seenTools.insert(item.tool).inserted {
+            uniqueLabels.append(item)
+        }
+
+        var anchors: [CalloutAnchorInput] = []
+        anchors.reserveCapacity(uniqueLabels.count)
+        for item in uniqueLabels {
+            let width: CGFloat
+            if let cached = cachedLabelWidths[item.tool],
+               cached.label == item.label,
+               cached.highlighted == item.isHighlighted {
+                width = cached.width
+            } else {
+                let font = NSFont.systemFont(ofSize: 11.5, weight: item.isHighlighted ? .semibold : .medium)
+                let measured = ceil((item.label as NSString).size(withAttributes: [.font: font]).width) + 2.0
+                cachedLabelWidths[item.tool] = (item.label, item.isHighlighted, measured)
+                width = measured
+            }
+            anchors.append(CalloutAnchorInput(
+                id: item.tool.rawValue,
+                anchorX: Double(item.point.x),
+                anchorY: Double(item.point.y),
+                textWidth: Double(width),
+                textHeight: Double(textH),
+                isHighlighted: item.isHighlighted
+            ))
+        }
+
+        let sunPt = sunScreenPoint.map { (x: Double($0.x), y: Double($0.y)) }
+        let resolvedList = calloutSolver.solve(
+            anchors: anchors,
+            sunScreenPoint: sunPt,
+            viewportWidth: Double(viewW),
+            viewportHeight: Double(viewH),
+            dt: dt,
+            safeTopInset: showHeadline ? 96.0 : 32.0,
+            safeBottomInset: 64.0
+        )
+        let resolvedByID = Dictionary(uniqueKeysWithValues: resolvedList.map { ($0.id, $0) })
+
+        if uniqueLabels.count > labelSlots.count {
+            for _ in labelSlots.count..<uniqueLabels.count {
+                labelSlots.append(makeLabelSlot(scale: scale))
+            }
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
         for (index, slot) in labelSlots.enumerated() {
-            guard index < labels.count else {
+            guard index < uniqueLabels.count,
+                  let resolved = resolvedByID[uniqueLabels[index].tool.rawValue]
+            else {
                 if !slot.container.isHidden {
                     slot.container.isHidden = true
                 }
                 continue
             }
-            let item = labels[index]
-            let contentChanged = (slot.lastLabel != item.label || slot.lastHighlighted != item.isHighlighted)
-            if contentChanged {
-                let font = NSFont.systemFont(ofSize: 11.5, weight: item.isHighlighted ? .semibold : .medium)
-                let textSize = (item.label as NSString).size(withAttributes: [.font: font])
-                slot.cachedTextW = ceil(textSize.width) + 8
-                slot.text.font = font
-                slot.text.string = item.label
-                slot.lastLabel = item.label
-            }
 
-            let textW = slot.cachedTextW
-            let flipLeft = item.point.x > viewW - (textW + 24)
-            let rawX = flipLeft
-                ? max(12, item.point.x - 10 - textW)
-                : min(viewW - textW - 12, item.point.x + 10)
-            let rawY = max(18, min(viewH - 18, item.point.y)) - textH * 0.5
-
-            // Snap to physical Retina pixels so CATextLayer never shimmers on fractional coordinates
-            let snappedX = (rawX * scale).rounded() / scale
-            let snappedY = (rawY * scale).rounded() / scale
-            let nextFrame = CGRect(x: snappedX, y: snappedY, width: textW, height: textH)
-
+            let item = uniqueLabels[index]
             if slot.container.isHidden {
                 slot.container.isHidden = false
             }
-            if slot.container.frame != nextFrame {
-                slot.container.frame = nextFrame
+            if slot.container.frame != bounds {
+                slot.container.frame = bounds
+                slot.ringLayer.frame = bounds
+                slot.leaderLayer.frame = bounds
+                slot.underlineLayer.frame = bounds
             }
 
-            let layoutChanged = contentChanged || slot.lastFlipLeft != flipLeft
-            if layoutChanged {
-                let dotSize: CGFloat = item.isHighlighted ? 5.0 : 4.0
-                let dotX: CGFloat = flipLeft ? textW - dotSize : -dotSize
-                slot.dot.frame = CGRect(x: dotX, y: (textH - dotSize) * 0.5, width: dotSize, height: dotSize)
-                slot.dot.cornerRadius = dotSize * 0.5
-                slot.text.frame = CGRect(x: flipLeft ? -6 : 4, y: -1, width: textW, height: textH)
-                slot.text.alignmentMode = flipLeft ? .right : .left
-                slot.lastFlipLeft = flipLeft
+            let contentChanged = (slot.lastLabel != item.label || slot.lastHighlighted != item.isHighlighted)
+            if contentChanged {
+                let font = NSFont.systemFont(ofSize: 11.5, weight: item.isHighlighted ? .semibold : .medium)
+                slot.textLayer.font = font
+                slot.textLayer.string = item.label
+                slot.lastLabel = item.label
+            }
+
+            if contentChanged || slot.lastSide != resolved.side {
+                slot.textLayer.alignmentMode = resolved.side > 0 ? .left : .right
+                slot.lastSide = resolved.side
+            }
+
+            // Snap CATextLayer origin to physical Retina pixels so glyphs never shimmer.
+            let snappedX = (CGFloat(resolved.textOriginX) * scale).rounded() / scale
+            let snappedY = (CGFloat(resolved.textOriginY) * scale).rounded() / scale
+            let nextTextFrame = CGRect(x: snappedX, y: snappedY, width: CGFloat(resolved.textWidth), height: textH)
+            if slot.textLayer.frame != nextTextFrame {
+                slot.textLayer.frame = nextTextFrame
+            }
+
+            if slot.lastGeometry != resolved || slot.lastGeomHighlighted != item.isHighlighted {
+                let ringRadius: CGFloat = item.isHighlighted ? 4.8 : 3.6
+                let ringRect = CGRect(
+                    x: CGFloat(resolved.anchorX) - ringRadius,
+                    y: CGFloat(resolved.anchorY) - ringRadius,
+                    width: ringRadius * 2.0,
+                    height: ringRadius * 2.0
+                )
+                slot.ringLayer.path = CGPath(ellipseIn: ringRect, transform: nil)
+                slot.ringLayer.lineWidth = item.isHighlighted ? 1.2 : 0.9
+
+                let leaderPath = CGMutablePath()
+                leaderPath.move(to: CGPoint(x: resolved.lineStartX, y: resolved.lineStartY))
+                leaderPath.addLine(to: CGPoint(x: resolved.kneeX, y: resolved.kneeY))
+                leaderPath.addLine(to: CGPoint(x: resolved.shelfEndX, y: resolved.shelfEndY))
+                slot.leaderLayer.path = leaderPath
+                slot.leaderLayer.lineWidth = item.isHighlighted ? 1.15 : 0.85
+
+                let underlinePath = CGMutablePath()
+                underlinePath.move(to: CGPoint(x: resolved.shelfEndX, y: resolved.shelfEndY))
+                underlinePath.addLine(to: CGPoint(x: resolved.underlineKneeX, y: resolved.underlineY))
+                underlinePath.addLine(to: CGPoint(x: resolved.underlineEndX, y: resolved.underlineY))
+                slot.underlineLayer.path = underlinePath
+                slot.underlineLayer.lineWidth = item.isHighlighted ? 0.90 : 0.65
+
+                slot.lastGeometry = resolved
+                slot.lastGeomHighlighted = item.isHighlighted
             }
 
             let styleChanged = contentChanged
@@ -260,27 +371,44 @@ final class HeliosCameraOverlayView: NSView {
                 || slot.lastDimmed != item.isDimmed
                 || slot.lastColor != item.srgbColor
             if styleChanged {
-                let dotAlpha: CGFloat
+                let ringAlpha: CGFloat
+                let leaderAlpha: CGFloat
+                let underlineAlpha: CGFloat
                 let textAlpha: CGFloat
                 if item.isHighlighted {
-                    dotAlpha = 0.98
+                    ringAlpha = 0.98
+                    leaderAlpha = 0.86
+                    underlineAlpha = 0.64
                     textAlpha = 0.98
                 } else if item.isDimmed {
-                    dotAlpha = 0.25
+                    ringAlpha = 0.24
+                    leaderAlpha = 0.14
+                    underlineAlpha = 0.09
                     textAlpha = 0.24
                 } else if item.state == .idle {
-                    dotAlpha = 0.36
+                    ringAlpha = 0.36
+                    leaderAlpha = 0.22
+                    underlineAlpha = 0.14
                     textAlpha = 0.42
                 } else {
-                    dotAlpha = item.state == .completed ? 0.55 : 0.85
-                    textAlpha = (item.state == .waiting || item.state == .error) ? 0.82 : 0.72
+                    let isElevated = (item.state == .waiting || item.state == .error)
+                    ringAlpha = item.state == .completed ? 0.58 : 0.84
+                    leaderAlpha = item.state == .completed ? 0.34 : (isElevated ? 0.56 : 0.48)
+                    underlineAlpha = item.state == .completed ? 0.20 : 0.30
+                    textAlpha = isElevated ? 0.84 : 0.74
                 }
 
-                slot.dot.backgroundColor = item.srgbColor.withAlphaComponent(dotAlpha).cgColor
-                let tint = item.isHighlighted
-                    ? NSColor(srgbRed: 0.98, green: 0.94, blue: 0.84, alpha: textAlpha)
+                let champagneGold = NSColor(srgbRed: 0.965, green: 0.863, blue: 0.604, alpha: 1.0)
+                let strokeBase = item.isHighlighted ? champagneGold : item.srgbColor
+                slot.ringLayer.strokeColor = strokeBase.withAlphaComponent(ringAlpha).cgColor
+                slot.leaderLayer.strokeColor = strokeBase.withAlphaComponent(leaderAlpha).cgColor
+                slot.underlineLayer.strokeColor = strokeBase.withAlphaComponent(underlineAlpha).cgColor
+
+                let textTint = item.isHighlighted
+                    ? NSColor(srgbRed: 0.980, green: 0.929, blue: 0.780, alpha: textAlpha)
                     : NSColor(white: 0.94, alpha: textAlpha)
-                slot.text.foregroundColor = tint.cgColor
+                slot.textLayer.foregroundColor = textTint.cgColor
+                slot.container.zPosition = item.isHighlighted ? 10 : 0
 
                 slot.lastState = item.state
                 slot.lastHighlighted = item.isHighlighted
@@ -301,43 +429,90 @@ final class HeliosCameraOverlayView: NSView {
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         labelsHostLayer.frame = bounds
+        for slot in labelSlots {
+            slot.container.frame = bounds
+            slot.ringLayer.frame = bounds
+            slot.leaderLayer.frame = bounds
+            slot.underlineLayer.frame = bounds
+        }
+        CATransaction.commit()
+
         layoutAccentBar(cameraAccentLayer, in: cameraPanelEffectView)
         layoutAccentBar(activityAccentLayer, in: activityPanelEffectView)
+
+        let docWidth = activityScrollView.contentView.bounds.width
+        if docWidth > 1, abs(activityDocumentView.frame.size.width - docWidth) > 0.5 {
+            var docFrame = activityDocumentView.frame
+            docFrame.size.width = docWidth
+            activityDocumentView.frame = docFrame
+        }
     }
 
     // MARK: - Private Setup
 
     private func setupLabelsLayer() {
         labelsHostLayer.frame = bounds
+        labelsHostLayer.masksToBounds = false
         layer?.addSublayer(labelsHostLayer)
 
-        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-
         for _ in 0..<16 {
-            let container = CALayer()
-            container.isHidden = true
-            container.contentsScale = scale
-
-            let dot = CALayer()
-            dot.cornerRadius = 2
-            dot.contentsScale = scale
-
-            let text = CATextLayer()
-            text.font = font
-            text.fontSize = 11.5
-            text.contentsScale = scale
-            text.shadowColor = NSColor.black.cgColor
-            text.shadowOpacity = 0.75
-            text.shadowRadius = 3
-            text.shadowOffset = CGSize(width: 0, height: -1)
-
-            container.addSublayer(dot)
-            container.addSublayer(text)
-            labelsHostLayer.addSublayer(container)
-            labelSlots.append(LabelSlot(container: container, dot: dot, text: text))
+            labelSlots.append(makeLabelSlot(scale: scale))
         }
+    }
+
+    private func makeLabelSlot(scale: CGFloat) -> LabelSlot {
+        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let hostBounds = labelsHostLayer.bounds
+
+        let container = CALayer()
+        container.frame = hostBounds
+        container.masksToBounds = false
+        container.isHidden = true
+        container.contentsScale = scale
+
+        func makeShapeLayer() -> CAShapeLayer {
+            let shape = CAShapeLayer()
+            shape.frame = hostBounds
+            shape.masksToBounds = false
+            shape.contentsScale = scale
+            shape.fillColor = NSColor.clear.cgColor
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            return shape
+        }
+
+        let ringLayer = makeShapeLayer()
+        let leaderLayer = makeShapeLayer()
+        let underlineLayer = makeShapeLayer()
+
+        let textLayer = CATextLayer()
+        textLayer.font = font
+        textLayer.fontSize = 11.5
+        textLayer.contentsScale = scale
+        textLayer.isWrapped = false
+        textLayer.truncationMode = .none
+        textLayer.shadowColor = NSColor.black.cgColor
+        textLayer.shadowOpacity = 0.78
+        textLayer.shadowRadius = 3
+        textLayer.shadowOffset = CGSize(width: 0, height: -1)
+
+        container.addSublayer(underlineLayer)
+        container.addSublayer(leaderLayer)
+        container.addSublayer(ringLayer)
+        container.addSublayer(textLayer)
+        labelsHostLayer.addSublayer(container)
+
+        return LabelSlot(
+            container: container,
+            ringLayer: ringLayer,
+            leaderLayer: leaderLayer,
+            underlineLayer: underlineLayer,
+            textLayer: textLayer
+        )
     }
 
     private func configureGlass(_ view: NSVisualEffectView, radius: CGFloat, borderAlpha: CGFloat = 0.18) {
@@ -616,7 +791,9 @@ final class HeliosCameraOverlayView: NSView {
         activityScrollView.borderType = .noBorder
         activityScrollView.translatesAutoresizingMaskIntoConstraints = false
 
-        activityDocumentView.translatesAutoresizingMaskIntoConstraints = false
+        activityDocumentView.translatesAutoresizingMaskIntoConstraints = true
+        activityDocumentView.autoresizingMask = [.width]
+        activityDocumentView.frame = CGRect(x: 0, y: 0, width: 288, height: 104)
         activityScrollView.documentView = activityDocumentView
 
         activityRowsStack.orientation = .vertical
@@ -709,13 +886,7 @@ final class HeliosCameraOverlayView: NSView {
             activityScrollView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
             activityScrollView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
 
-            activityDocumentView.topAnchor.constraint(equalTo: activityScrollView.contentView.topAnchor),
-            activityDocumentView.leadingAnchor.constraint(equalTo: activityScrollView.contentView.leadingAnchor),
-            activityDocumentView.trailingAnchor.constraint(equalTo: activityScrollView.contentView.trailingAnchor),
-            activityDocumentView.widthAnchor.constraint(equalTo: activityScrollView.contentView.widthAnchor),
-
             activityRowsStack.topAnchor.constraint(equalTo: activityDocumentView.topAnchor),
-            activityRowsStack.bottomAnchor.constraint(equalTo: activityDocumentView.bottomAnchor),
             activityRowsStack.leadingAnchor.constraint(equalTo: activityDocumentView.leadingAnchor),
             activityRowsStack.trailingAnchor.constraint(equalTo: activityDocumentView.trailingAnchor),
 
@@ -859,7 +1030,48 @@ final class HeliosCameraOverlayView: NSView {
     // MARK: - Activity Leaderboard Reuse & Hover Handling
 
     private func refreshActivityPanel() {
-        let ships = latestSnapshot.voyage.ships
+        let recordedShips = latestSnapshot.voyage.ships
+        let liveStates = resolvedToolStates(from: latestSnapshot.sessions)
+        let recordedTools = Set(recordedShips.map(\.tool))
+
+        func livePriority(_ state: AgentSessionState) -> Int {
+            switch state {
+            case .error: 5
+            case .waiting: 4
+            case .working: 3
+            case .completed: 2
+            case .idle: 1
+            }
+        }
+
+        var extraTools: Set<AgentToolKind> = []
+        for (tool, state) in liveStates where state != .idle && !recordedTools.contains(tool) {
+            extraTools.insert(tool)
+        }
+        for tool in latestSnapshot.liveProcessTools where !recordedTools.contains(tool) {
+            extraTools.insert(tool)
+        }
+
+        let standbyShips: [VoyageShipSnapshot] = extraTools
+            .sorted { lhs, rhs in
+                let lp = livePriority(liveStates[lhs] ?? .idle)
+                let rp = livePriority(liveStates[rhs] ?? .idle)
+                if lp != rp { return lp > rp }
+                let ln = lhs.defaultDisplayName
+                let rn = rhs.defaultDisplayName
+                if ln != rn { return ln.localizedCaseInsensitiveCompare(rn) == .orderedAscending }
+                return lhs.rawValue < rhs.rawValue
+            }
+            .map { tool in
+                VoyageShipSnapshot(
+                    tool: tool,
+                    displayName: tool.defaultDisplayName,
+                    totalTokens: 0,
+                    lastBurnAt: nil
+                )
+            }
+
+        let ships = recordedShips + standbyShips
         activityCountLabel.stringValue = "\(ships.count) 个 Agent"
 
         if ships.isEmpty {
@@ -880,15 +1092,13 @@ final class HeliosCameraOverlayView: NSView {
         activityEmptyView.isHidden = true
         activityScrollView.isHidden = false
 
-        let targetHeight = min(
-            308,
-            CGFloat(ships.count) * VoyageAgentRowView.rowHeight + CGFloat(max(0, ships.count - 1)) * 5.0 + 8.0
-        )
+        let contentHeight = CGFloat(ships.count) * VoyageAgentRowView.rowHeight
+            + CGFloat(max(0, ships.count - 1)) * 5.0
+            + 8.0
+        let targetHeight = min(368.0, contentHeight)
         activityScrollHeightConstraint?.constant = targetHeight
 
-        let liveStates = resolvedToolStates(from: latestSnapshot.sessions)
         let newOrder = ships.map(\.tool)
-
         if newOrder != orderedRowTools {
             for existing in activityRowsStack.arrangedSubviews {
                 activityRowsStack.removeArrangedSubview(existing)
@@ -913,6 +1123,18 @@ final class HeliosCameraOverlayView: NSView {
                 isHovered: hoveredTool == ship.tool
             )
         }
+
+        let docWidth = max(
+            260.0,
+            activityScrollView.contentView.bounds.width > 0
+                ? activityScrollView.contentView.bounds.width
+                : 288.0
+        )
+        let targetDocFrame = CGRect(x: 0, y: 0, width: docWidth, height: contentHeight)
+        if activityDocumentView.frame != targetDocFrame {
+            activityDocumentView.frame = targetDocFrame
+        }
+        activityDocumentView.needsLayout = true
 
         if let hoveredTool, !newOrder.contains(hoveredTool) {
             setHoveredTool(nil)
@@ -1222,26 +1444,38 @@ private final class VoyageAgentRowView: NSView {
         self.accentColor = accentColor
         self.isHovered = isHovered
 
-        rankLabel.stringValue = "#\(rank)"
-        rankLabel.textColor = Self.rankColor(rank)
+        if ship.distanceMeters == 0 {
+            rankLabel.stringValue = "·"
+            rankLabel.textColor = Self.rankColor(99)
+        } else {
+            rankLabel.stringValue = "#\(rank)"
+            rankLabel.textColor = Self.rankColor(rank)
+        }
 
         dotView.layer?.backgroundColor = accentColor.cgColor
         nameLabel.stringValue = ship.displayName
-        distanceLabel.stringValue = VoyageDistanceFormatter.format(meters: ship.distanceMeters)
+        distanceLabel.stringValue = ship.distanceMeters == 0
+            ? "0 m"
+            : VoyageDistanceFormatter.format(meters: ship.distanceMeters)
 
         let badgeStyle = Self.badgeStyle(for: state)
         badgeLabel.stringValue = badgeStyle.title
         badgeLabel.textColor = badgeStyle.fg
         badgeContainer.layer?.backgroundColor = badgeStyle.bg.cgColor
 
-        if let next = ship.nextMilestone {
-            milestoneLabel.stringValue = "\(ship.milestone.chineseTitle) → \(next.chineseTitle)"
+        if ship.distanceMeters == 0 {
+            milestoneLabel.stringValue = "地球近地轨道待命 · 等待 Token 燃料"
+            progressFraction = 0
         } else {
-            milestoneLabel.stringValue = ship.milestone.chineseTitle
+            if let next = ship.nextMilestone {
+                milestoneLabel.stringValue = "\(ship.milestone.chineseTitle) → \(next.chineseTitle)"
+            } else {
+                milestoneLabel.stringValue = ship.milestone.chineseTitle
+            }
+            progressFraction = CGFloat(min(1.0, max(0.0, ship.progressToNext)))
         }
 
         progressFillView.layer?.backgroundColor = accentColor.withAlphaComponent(0.92).cgColor
-        progressFraction = CGFloat(min(1.0, max(0.0, ship.progressToNext)))
         needsLayout = true
         applyHoverVisuals()
     }

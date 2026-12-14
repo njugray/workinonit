@@ -263,18 +263,26 @@ final class HeliosViewRenderTargets {
 
 /// Projected 2D Hero-screen label descriptor for one active Agent vessel (pure value-type Sendable).
 struct HeroAgentLabel: Sendable {
+    let tool: AgentToolKind
     let label: String
     let point: CGPoint
     let srgbRed: CGFloat
     let srgbGreen: CGFloat
     let srgbBlue: CGFloat
     let state: AgentSessionState
+    let distanceMeters: UInt64
     let isHighlighted: Bool
     let isDimmed: Bool
 
     var srgbColor: NSColor {
         NSColor(srgbRed: srgbRed, green: srgbGreen, blue: srgbBlue, alpha: 1.0)
     }
+}
+
+/// Complete 2D projection frame returned to the Hero overlay view (vessels + Sun screen anchor).
+struct HeroOverlayFrame: Sendable {
+    let labels: [HeroAgentLabel]
+    let sunScreenPoint: CGPoint?
 }
 
 /// Thread-safe, non-MainActor Metal rendering context shared across all per-display render queues.
@@ -470,7 +478,7 @@ final class HeliosGPUContext: @unchecked Sendable {
         boundsSize: CGSize,
         drawablePixelSize: CGSize,
         edrHeadroom: Float
-    ) -> [HeroAgentLabel]? {
+    ) -> HeroOverlayFrame? {
         guard isOperational else { return nil }
 
         let pxW = Int(drawablePixelSize.width)
@@ -1015,8 +1023,10 @@ final class HeliosGPUContext: @unchecked Sendable {
         commandBuffer.present(drawable)
         commandBuffer.commit()
 
-        guard screen.isHeroDisplay else { return [] }
-        return projectHeroLabels(vessels: vessels, viewProj: viewProj, viewSize: boundsSize)
+        guard screen.isHeroDisplay else {
+            return HeroOverlayFrame(labels: [], sunScreenPoint: nil)
+        }
+        return projectHeroOverlay(vessels: vessels, viewProj: viewProj, viewSize: boundsSize)
     }
 
     // MARK: - Shared Simulation & Ephemeris Cache
@@ -1725,12 +1735,27 @@ final class HeliosGPUContext: @unchecked Sendable {
         return count
     }
 
-    private func projectHeroLabels(
+    private func projectHeroOverlay(
         vessels: [AgentVesselPose],
         viewProj: simd_float4x4,
         viewSize: CGSize
-    ) -> [HeroAgentLabel] {
-        guard viewSize.width > 1, viewSize.height > 1 else { return [] }
+    ) -> HeroOverlayFrame {
+        guard viewSize.width > 1, viewSize.height > 1 else {
+            return HeroOverlayFrame(labels: [], sunScreenPoint: nil)
+        }
+
+        var sunScreenPoint: CGPoint?
+        let sunClip = viewProj * SIMD4<Float>(0, 0, 0, 1)
+        if sunClip.w > 0.1 {
+            let sunNdcX = sunClip.x / sunClip.w
+            let sunNdcY = sunClip.y / sunClip.w
+            if abs(sunNdcX) <= 1.5, abs(sunNdcY) <= 1.5 {
+                let sunX = CGFloat(sunNdcX * 0.5 + 0.5) * viewSize.width
+                let sunY = CGFloat(sunNdcY * 0.5 + 0.5) * viewSize.height
+                sunScreenPoint = CGPoint(x: sunX, y: sunY)
+            }
+        }
+
         var labels: [HeroAgentLabel] = []
         labels.reserveCapacity(vessels.count)
 
@@ -1748,21 +1773,28 @@ final class HeliosGPUContext: @unchecked Sendable {
             let r = CGFloat(powf(max(0, v.rgb.x), 1.0 / 2.2))
             let g = CGFloat(powf(max(0, v.rgb.y), 1.0 / 2.2))
             let b = CGFloat(powf(max(0, v.rgb.z), 1.0 / 2.2))
-            let text = (v.isHighlighted && v.distanceMeters > 0)
-                ? "\(v.label) · \(VoyageDistanceFormatter.format(meters: v.distanceMeters))"
-                : v.label
+            let text: String
+            if v.isHighlighted {
+                text = v.distanceMeters > 0
+                    ? "\(v.label) · \(VoyageDistanceFormatter.format(meters: v.distanceMeters))"
+                    : "\(v.label) · 待命"
+            } else {
+                text = v.label
+            }
             labels.append(HeroAgentLabel(
+                tool: v.tool,
                 label: text,
                 point: CGPoint(x: sx, y: sy),
                 srgbRed: r,
                 srgbGreen: g,
                 srgbBlue: b,
                 state: v.state,
+                distanceMeters: v.distanceMeters,
                 isHighlighted: v.isHighlighted,
                 isDimmed: v.isDimmed
             ))
         }
-        return labels
+        return HeroOverlayFrame(labels: labels, sunScreenPoint: sunScreenPoint)
     }
 }
 

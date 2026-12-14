@@ -223,4 +223,85 @@ final class SolarSystemEphemerisTests: XCTestCase {
         XCTAssertEqual(byTool[.codex]?.distanceMeters, 50_000_000)
         XCTAssertGreaterThan(byTool[.codex]?.loopSamples.count ?? 0, 2)
     }
+
+    func testZeroDistanceVesselsDockInLowEarthOrbitNotAsteroidBelt() {
+        let now = Date(timeIntervalSince1970: 1796745600)
+        let states = SolarSystemEphemeris.planetStates(at: now, animTime: 10.0, isMultiDisplay: false)
+        let earth = states[PlanetBodyID.earth.rawValue]
+
+        let claudeSession = AgentSessionSnapshot(
+            id: "claude-active-0m",
+            tool: .claude,
+            surface: .cli,
+            displayName: "Claude",
+            state: .working,
+            activity: .toolUse,
+            toolCategory: .shell,
+            projectLabel: nil,
+            subagentCount: 0,
+            startedAt: now.addingTimeInterval(-30),
+            stateChangedAt: now,
+            updatedAt: now,
+            expiresAt: nil,
+            signalOrigin: .passive
+        )
+        let voyage = VoyageSnapshot(
+            ships: [
+                VoyageShipSnapshot(
+                    tool: .codex,
+                    totalTokens: 791_526_085,
+                    lastBurnAt: now
+                )
+            ]
+        )
+        let snapshot = AgentStatusSnapshot(
+            revision: 2,
+            updatedAt: now,
+            privacyLevel: .strict,
+            summary: StatusSummary(
+                overallState: .working,
+                needsAttention: false,
+                intensity: 0.6,
+                activeCount: 1,
+                counts: StateCounts(working: 1, waiting: 0, completed: 0, error: 0, idle: 0),
+                activeTools: [.claude]
+            ),
+            sources: CollectorSourcesStatus(hasConfiguredSource: true, items: []),
+            sessions: [claudeSession],
+            voyage: voyage,
+            liveProcessTools: [.opencode, .codex]
+        )
+
+        let vessels = AgentVesselMath.activeVessels(
+            snapshot: snapshot,
+            planets: states,
+            layout: .singleDisplay,
+            wallSec: 10.0,
+            highlightedTool: .gemini
+        )
+        let byTool = Dictionary(uniqueKeysWithValues: vessels.map { ($0.tool, $0) })
+
+        for zeroTool in [AgentToolKind.claude, .opencode, .gemini] {
+            guard let vessel = byTool[zeroTool] else {
+                XCTFail("Expected 0 m vessel for \(zeroTool)")
+                continue
+            }
+            XCTAssertEqual(vessel.distanceMeters, 0)
+            XCTAssertLessThan(simd_length(vessel.position - earth.position), 0.09)
+            XCTAssertFalse(vessel.loopSamples.isEmpty)
+            for sample in vessel.loopSamples {
+                XCTAssertLessThan(simd_length(sample - earth.position), 0.09)
+            }
+        }
+
+        let codex = byTool[.codex]
+        XCTAssertNotNil(codex)
+        XCTAssertEqual(codex?.distanceMeters, 791_526_085)
+        if let codexPos = codex?.position, let claudePos = byTool[.claude]?.position {
+            XCTAssertGreaterThan(
+                simd_length(codexPos - earth.position),
+                simd_length(claudePos - earth.position)
+            )
+        }
+    }
 }

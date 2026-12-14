@@ -1016,63 +1016,13 @@ public enum AgentVesselMath {
                     isDimmed: isDimmed
                 ))
             } else {
-                let homePlanet = planets[slot.homePlanet.rawValue]
-                let loop = ClosedLoop(
-                    homePlanet: homePlanet,
-                    beltRadius: layout.beltRadius,
-                    beltAngleOffsetRad: slot.beltAngleOffsetRad
-                )
-
-                var loopSamples: [SIMD3<Float>] = []
-                if session.state != .completed || isHighlighted {
-                    let segs = 64
-                    loopSamples.reserveCapacity(segs + 1)
-                    for k in 0...segs {
-                        loopSamples.append(loop.sample(Double(k) / Double(segs)))
-                    }
-                }
-
-                let pos: SIMD3<Float>
-                var trail: [SIMD3<Float>] = []
-
-                if session.state == .completed {
-                    let ang = wallSec * 0.14 + slot.cycleOffset * Double.pi * 2.0
-                    pos = SIMD3<Float>(
-                        Float(loop.hx + cos(ang) * loop.homeDockR),
-                        0,
-                        Float(loop.hz + sin(ang) * loop.homeDockR)
-                    )
-                    for k in 0...10 {
-                        let a = ang - Double(k) * 0.06
-                        trail.append(SIMD3<Float>(
-                            Float(loop.hx + cos(a) * loop.homeDockR),
-                            0,
-                            Float(loop.hz + sin(a) * loop.homeDockR)
-                        ))
-                    }
-                } else if session.state == .waiting || session.state == .error {
-                    let holdS = 0.17 + 0.004 * sin(wallSec * 0.42)
-                    pos = loop.sample(holdS)
-                    for k in 0...12 {
-                        trail.append(loop.sample(holdS - Double(k) * 0.0040))
-                    }
-                } else {
-                    let s = (wallSec * 0.024 + slot.cycleOffset).truncatingRemainder(dividingBy: 1.0)
-                    pos = loop.sample(s)
-                    for k in 0...16 {
-                        trail.append(loop.sample(s - Double(k) * 0.0062))
-                    }
-                }
-
-                result.append(AgentVesselPose(
+                result.append(earthDockPose(
                     tool: session.tool,
                     label: label,
                     state: session.state,
                     rgb: rgb,
-                    position: pos,
-                    trail: trail,
-                    loopSamples: loopSamples,
-                    distanceMeters: 0,
+                    earth: earth,
+                    wallSec: wallSec,
                     isHighlighted: isHighlighted,
                     isDimmed: isDimmed
                 ))
@@ -1084,9 +1034,7 @@ public enum AgentVesselMath {
             .filter { tool in !result.contains(where: { $0.tool == tool }) }
             .sorted { sortRank($0) < sortRank($1) }
 
-        for (extraIdx, tool) in standbyTools.enumerated() where result.count < 15 {
-            let slotIndex = (ordered.count + extraIdx) % AgentVesselSlot.slots.count
-            let slot = AgentVesselSlot.slots[slotIndex]
+        for tool in standbyTools where result.count < 15 {
             let isHighlighted = (highlightedTool == tool)
             let isDimmed = (highlightedTool != nil && !isHighlighted)
             let ship = voyageByTool[tool]
@@ -1117,42 +1065,13 @@ public enum AgentVesselMath {
                     isDimmed: isDimmed
                 ))
             } else {
-                let homePlanet = planets[slot.homePlanet.rawValue]
-                let loop = ClosedLoop(
-                    homePlanet: homePlanet,
-                    beltRadius: layout.beltRadius,
-                    beltAngleOffsetRad: slot.beltAngleOffsetRad
-                )
-                let segs = 64
-                var loopSamples: [SIMD3<Float>] = []
-                loopSamples.reserveCapacity(segs + 1)
-                for k in 0...segs {
-                    loopSamples.append(loop.sample(Double(k) / Double(segs)))
-                }
-                let ang = wallSec * 0.10 + slot.cycleOffset * Double.pi * 2.0
-                let pos = SIMD3<Float>(
-                    Float(loop.hx + cos(ang) * loop.homeDockR),
-                    0,
-                    Float(loop.hz + sin(ang) * loop.homeDockR)
-                )
-                var trail: [SIMD3<Float>] = []
-                for k in 0...8 {
-                    let a = ang - Double(k) * 0.055
-                    trail.append(SIMD3<Float>(
-                        Float(loop.hx + cos(a) * loop.homeDockR),
-                        0,
-                        Float(loop.hz + sin(a) * loop.homeDockR)
-                    ))
-                }
-                result.append(AgentVesselPose(
+                result.append(earthDockPose(
                     tool: tool,
                     label: label,
                     state: .idle,
                     rgb: rgb,
-                    position: pos,
-                    trail: trail,
-                    loopSamples: loopSamples,
-                    distanceMeters: 0,
+                    earth: earth,
+                    wallSec: wallSec,
                     isHighlighted: isHighlighted,
                     isDimmed: isDimmed
                 ))
@@ -1160,33 +1079,111 @@ public enum AgentVesselMath {
         }
 
         if let targetTool = highlightedTool,
-           !result.contains(where: { $0.tool == targetTool }),
-           let ship = voyageByTool[targetTool],
-           ship.distanceMeters > 0 {
-            let flightPath = VoyageTrajectoryMath.sampleFlightPath(
-                tool: ship.tool,
-                distanceMeters: ship.distanceMeters,
-                earth: earth,
-                layout: layout,
-                sampleCount: 64
-            )
-            let tip = flightPath.last ?? earth.position
-            let trail = Array(flightPath.suffix(16).reversed())
-            result.append(AgentVesselPose(
-                tool: ship.tool,
-                label: singleWordLabel(for: ship.tool, displayName: ship.displayName),
-                state: .idle,
-                rgb: linearColor(for: ship.tool),
-                position: tip,
-                trail: trail,
-                loopSamples: flightPath,
-                distanceMeters: ship.distanceMeters,
-                isHighlighted: true,
-                isDimmed: false
-            ))
+           !result.contains(where: { $0.tool == targetTool }) {
+            let ship = voyageByTool[targetTool]
+            let distanceMeters = ship?.distanceMeters ?? 0
+            let label = singleWordLabel(for: targetTool, displayName: ship?.displayName ?? targetTool.defaultDisplayName)
+            let rgb = linearColor(for: targetTool)
+
+            if distanceMeters > 0 {
+                let flightPath = VoyageTrajectoryMath.sampleFlightPath(
+                    tool: targetTool,
+                    distanceMeters: distanceMeters,
+                    earth: earth,
+                    layout: layout,
+                    sampleCount: 64
+                )
+                let tip = flightPath.last ?? earth.position
+                let trail = Array(flightPath.suffix(16).reversed())
+                result.append(AgentVesselPose(
+                    tool: targetTool,
+                    label: label,
+                    state: .idle,
+                    rgb: rgb,
+                    position: tip,
+                    trail: trail,
+                    loopSamples: flightPath,
+                    distanceMeters: distanceMeters,
+                    isHighlighted: true,
+                    isDimmed: false
+                ))
+            } else {
+                result.append(earthDockPose(
+                    tool: targetTool,
+                    label: label,
+                    state: .idle,
+                    rgb: rgb,
+                    earth: earth,
+                    wallSec: wallSec,
+                    isHighlighted: true,
+                    isDimmed: false
+                ))
+            }
         }
 
         return result
+    }
+
+    private static func earthDockPose(
+        tool: AgentToolKind,
+        label: String,
+        state: AgentSessionState,
+        rgb: SIMD3<Float>,
+        earth: PlanetRenderState,
+        wallSec: Double,
+        isHighlighted: Bool,
+        isDimmed: Bool
+    ) -> AgentVesselPose {
+        let rank = sortRank(tool)
+        let dockBase = max(Double(earth.visualRadius) * 1.65, 0.036)
+        let dockRadius = dockBase + Double(rank % 4) * 0.0085
+        let baseAngle = Double(rank) * 2.399963229728653
+        let yTilt = Float(((rank % 2 == 0) ? 1.0 : -1.0) * (0.003 + Double(rank % 3) * 0.002))
+
+        func orbitPoint(angle: Double) -> SIMD3<Float> {
+            let x = Double(earth.position.x) + cos(angle) * dockRadius
+            let z = Double(earth.position.z) + sin(angle) * dockRadius
+            let y = earth.position.y + Float(sin(angle - baseAngle)) * yTilt
+            return SIMD3<Float>(Float(x), y, Float(z))
+        }
+
+        let segs = 48
+        var loopSamples: [SIMD3<Float>] = []
+        loopSamples.reserveCapacity(segs + 1)
+        for k in 0...segs {
+            let a = baseAngle + (Double(k) / Double(segs)) * Double.pi * 2.0
+            loopSamples.append(orbitPoint(angle: a))
+        }
+
+        let currentAngle: Double
+        switch state {
+        case .working:
+            currentAngle = baseAngle + wallSec * 0.42
+        case .waiting, .error:
+            currentAngle = baseAngle + 0.04 * sin(wallSec * 0.55)
+        case .completed, .idle:
+            currentAngle = baseAngle + wallSec * 0.16
+        }
+
+        let pos = orbitPoint(angle: currentAngle)
+        var trail: [SIMD3<Float>] = []
+        trail.reserveCapacity(10)
+        for k in 0..<10 {
+            trail.append(orbitPoint(angle: currentAngle - Double(k) * 0.08))
+        }
+
+        return AgentVesselPose(
+            tool: tool,
+            label: label,
+            state: state,
+            rgb: rgb,
+            position: pos,
+            trail: trail,
+            loopSamples: loopSamples,
+            distanceMeters: 0,
+            isHighlighted: isHighlighted,
+            isDimmed: isDimmed
+        )
     }
 }
 
