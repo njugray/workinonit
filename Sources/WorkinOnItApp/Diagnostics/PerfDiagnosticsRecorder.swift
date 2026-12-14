@@ -60,49 +60,57 @@ final class PerfDiagnosticsController: NSObject {
     }
 
     func attachMenuItems(to menu: NSMenu) {
-        let parent = NSMenuItem(title: "Diagnostics (Beta)", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "Diagnostics (Beta)")
+        menu.addItem(.separator())
+
+        let sectionHeader = NSMenuItem(
+            title: AppLocalization.text(zh: "性能诊断 (Beta)", en: "Performance Diagnostics (Beta)"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        sectionHeader.isEnabled = false
+        menu.addItem(sectionHeader)
 
         let toggle = NSMenuItem(
-            title: "Record Performance While Screensaver Active",
+            title: AppLocalization.text(zh: "屏保运行时采集性能数据", en: "Record Performance While Screensaver Active"),
             action: #selector(toggleDiagnosticsEnabled),
             keyEquivalent: ""
         )
         toggle.target = self
-        submenu.addItem(toggle)
+        menu.addItem(toggle)
 
-        let status = NSMenuItem(title: "Status: Disabled", action: nil, keyEquivalent: "")
+        let status = NSMenuItem(
+            title: AppLocalization.text(zh: "状态：未开启", en: "Status: Disabled"),
+            action: nil,
+            keyEquivalent: ""
+        )
         status.isEnabled = false
-        submenu.addItem(status)
+        menu.addItem(status)
 
-        submenu.addItem(.separator())
+        menu.addItem(.separator())
 
         let openFolder = NSMenuItem(
-            title: "Open Diagnostics Folder…",
+            title: AppLocalization.text(zh: "打开诊断目录…", en: "Open Diagnostics Folder…"),
             action: #selector(openDiagnosticsFolder),
             keyEquivalent: ""
         )
         openFolder.target = self
-        submenu.addItem(openFolder)
+        menu.addItem(openFolder)
 
         let revealLatest = NSMenuItem(
-            title: "Reveal Latest Report in Finder…",
+            title: AppLocalization.text(zh: "在访达中显示最新报告…", en: "Reveal Latest Report in Finder…"),
             action: #selector(revealLatestReport),
             keyEquivalent: ""
         )
         revealLatest.target = self
-        submenu.addItem(revealLatest)
+        menu.addItem(revealLatest)
 
         let copyPath = NSMenuItem(
-            title: "Copy Latest Report Path",
+            title: AppLocalization.text(zh: "复制最新报告路径", en: "Copy Latest Report Path"),
             action: #selector(copyLatestReportPath),
             keyEquivalent: ""
         )
         copyPath.target = self
-        submenu.addItem(copyPath)
-
-        parent.submenu = submenu
-        menu.addItem(parent)
+        menu.addItem(copyPath)
 
         self.toggleItem = toggle
         self.statusItem = status
@@ -258,7 +266,10 @@ final class PerfDiagnosticsController: NSObject {
             onStatusTick: { [weak self] sampleCount, lastLine in
                 Task { @MainActor [weak self] in
                     guard let self, self.activeRecorder != nil else { return }
-                    self.statusItem?.title = "Recording · \(sampleCount)s (\(lastLine))"
+                    self.statusItem?.title = AppLocalization.text(
+                        zh: "采集中 · \(sampleCount)s (\(lastLine))",
+                        en: "Recording · \(sampleCount)s (\(lastLine))"
+                    )
                     self.revealLatestItem?.isEnabled = true
                     self.copyPathItem?.isEnabled = true
                 }
@@ -289,11 +300,20 @@ final class PerfDiagnosticsController: NSObject {
         copyPathItem?.isEnabled = hasReport
 
         if activeRecorder != nil {
-            statusItem?.title = "Recording · starting…"
+            statusItem?.title = AppLocalization.text(
+                zh: "采集中 · 正在启动…",
+                en: "Recording · starting…"
+            )
         } else if isEnabled {
-            statusItem?.title = "Standby (starts when screensaver runs)"
+            statusItem?.title = AppLocalization.text(
+                zh: "状态：待机（启动屏保后自动采集）",
+                en: "Status: Standby (starts when screensaver runs)"
+            )
         } else {
-            statusItem?.title = "Status: Disabled"
+            statusItem?.title = AppLocalization.text(
+                zh: "状态：未开启",
+                en: "Status: Disabled"
+            )
         }
     }
 

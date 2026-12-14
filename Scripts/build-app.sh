@@ -115,6 +115,13 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>${APP_BUILD}</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
 ${icon_plist}
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>

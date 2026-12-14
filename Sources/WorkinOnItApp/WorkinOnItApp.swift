@@ -93,28 +93,55 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         item.button?.toolTip = "workin’ on it"
 
         let menu = NSMenu()
-        let statusSummary = NSMenuItem(title: "Agents: Listening…", action: nil, keyEquivalent: "")
+        let statusSummary = NSMenuItem(
+            title: AppLocalization.text(zh: "智能体：正在监听…", en: "Agents: Listening…"),
+            action: nil,
+            keyEquivalent: ""
+        )
         statusSummary.isEnabled = false
         menu.addItem(statusSummary)
         menu.addItem(.separator())
 
-        let toggle = NSMenuItem(title: "Start Screensaver", action: #selector(toggleCover), keyEquivalent: "")
+        let toggle = NSMenuItem(
+            title: AppLocalization.text(zh: "启动屏保", en: "Start Screensaver"),
+            action: #selector(toggleCover),
+            keyEquivalent: ""
+        )
         toggle.target = self
         menu.addItem(toggle)
 
-        let preview = NSMenuItem(title: "Developer Preview…", action: #selector(showPreviewWindow), keyEquivalent: "")
-        preview.target = self
-        menu.addItem(preview)
-
-        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: "")
+        let settings = NSMenuItem(
+            title: AppLocalization.text(zh: "设置…", en: "Settings…"),
+            action: #selector(showSettings),
+            keyEquivalent: ""
+        )
         settings.target = self
         menu.addItem(settings)
 
-        let checkUpdates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        let checkUpdates = NSMenuItem(
+            title: AppLocalization.text(zh: "检查更新…", en: "Check for Updates…"),
+            action: #selector(checkForUpdates),
+            keyEquivalent: ""
+        )
         checkUpdates.target = self
         menu.addItem(checkUpdates)
 
-        PerfDiagnosticsBridge.attachMenuItems(to: menu)
+        let debugTitle = AppLocalization.text(zh: "调试", en: "Debug")
+        let debugMenuItem = NSMenuItem(title: debugTitle, action: nil, keyEquivalent: "")
+        let debugSubmenu = NSMenu(title: debugTitle)
+
+        let preview = NSMenuItem(
+            title: AppLocalization.text(zh: "研发预览…", en: "Developer Preview…"),
+            action: #selector(showPreviewWindow),
+            keyEquivalent: ""
+        )
+        preview.target = self
+        debugSubmenu.addItem(preview)
+
+        PerfDiagnosticsBridge.attachMenuItems(to: debugSubmenu)
+
+        debugMenuItem.submenu = debugSubmenu
+        menu.addItem(debugMenuItem)
 
         let versionItem = NSMenuItem(title: "Helios Metal · \(Self.versionDisplayString)", action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
@@ -122,7 +149,11 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let quit = NSMenuItem(title: "Quit workin’ on it", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        let quit = NSMenuItem(
+            title: AppLocalization.text(zh: "退出 workin’ on it", en: "Quit workin’ on it"),
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: ""
+        )
         quit.target = NSApp
         menu.addItem(quit)
 
@@ -339,32 +370,71 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         let summary = latestSnapshot.summary
         switch summary.overallState {
         case .noSource:
-            statusSummaryMenuItem?.title = "Agents: Passive mode (no logs yet)"
+            statusSummaryMenuItem?.title = AppLocalization.text(
+                zh: "智能体：被动监听模式（暂无日志）",
+                en: "Agents: Passive mode (no logs yet)"
+            )
         case .idle:
             if !latestSnapshot.liveProcessTools.isEmpty {
                 let count = latestSnapshot.liveProcessTools.count
-                statusSummaryMenuItem?.title = "Agents: Idle (\(count) running)"
+                statusSummaryMenuItem?.title = AppLocalization.text(
+                    zh: "智能体：待命中（\(count) 个运行中）",
+                    en: "Agents: Idle (\(count) running)"
+                )
             } else {
-                statusSummaryMenuItem?.title = "Agents: Idle"
+                statusSummaryMenuItem?.title = AppLocalization.text(
+                    zh: "智能体：待命中",
+                    en: "Agents: Idle"
+                )
             }
         case .working:
-            statusSummaryMenuItem?.title = "Agents: \(summary.counts.working) working"
+            statusSummaryMenuItem?.title = AppLocalization.text(
+                zh: "智能体：\(summary.counts.working) 个运行中",
+                en: "Agents: \(summary.counts.working) working"
+            )
         case .waiting:
-            let extra = summary.counts.working > 0 ? " · \(summary.counts.working) working" : ""
-            statusSummaryMenuItem?.title = "Agents: \(summary.counts.waiting) waiting\(extra)"
+            if summary.counts.working > 0 {
+                statusSummaryMenuItem?.title = AppLocalization.text(
+                    zh: "智能体：\(summary.counts.waiting) 个等待中 · \(summary.counts.working) 个运行中",
+                    en: "Agents: \(summary.counts.waiting) waiting · \(summary.counts.working) working"
+                )
+            } else {
+                statusSummaryMenuItem?.title = AppLocalization.text(
+                    zh: "智能体：\(summary.counts.waiting) 个等待中",
+                    en: "Agents: \(summary.counts.waiting) waiting"
+                )
+            }
         case .completed:
-            statusSummaryMenuItem?.title = "Agents: \(summary.counts.completed) completed"
+            statusSummaryMenuItem?.title = AppLocalization.text(
+                zh: "智能体：\(summary.counts.completed) 个已完成",
+                en: "Agents: \(summary.counts.completed) completed"
+            )
         case .error:
-            statusSummaryMenuItem?.title = "Agents: \(summary.counts.error) needs attention"
+            statusSummaryMenuItem?.title = AppLocalization.text(
+                zh: "智能体：\(summary.counts.error) 个需关注",
+                en: "Agents: \(summary.counts.error) needs attention"
+            )
         }
         toggleMenuItem?.title = isShowing
-            ? "Exit Screensaver (\(preferences.exit.title))"
-            : "Start Screensaver (\(preferences.start.title))"
+            ? AppLocalization.text(
+                zh: "退出屏保 (\(preferences.exit.title))",
+                en: "Exit Screensaver (\(preferences.exit.title))"
+            )
+            : AppLocalization.text(
+                zh: "启动屏保 (\(preferences.start.title))",
+                en: "Start Screensaver (\(preferences.start.title))"
+            )
         if let version = updater?.availableVersion {
             let normalized = version.hasPrefix("v") ? String(version.dropFirst()) : version
-            updateMenuItem?.title = "Install Update (v\(normalized))…"
+            updateMenuItem?.title = AppLocalization.text(
+                zh: "安装更新 (v\(normalized))…",
+                en: "Install Update (v\(normalized))…"
+            )
         } else {
-            updateMenuItem?.title = "Check for Updates…"
+            updateMenuItem?.title = AppLocalization.text(
+                zh: "检查更新…",
+                en: "Check for Updates…"
+            )
         }
         updateMenuItem?.isEnabled = updater?.isConfigured ?? false
         let iconState = StatusBarIconState(overallState: summary.overallState)
@@ -374,7 +444,10 @@ final class WorkinOnItApp: NSObject, NSApplicationDelegate {
         }
         statusItem?.button?.toolTip = usable
             ? "workin’ on it \(Self.versionDisplayString) · \(preferences.start.title)"
-            : "workin’ on it \(Self.versionDisplayString) · Start shortcut unavailable"
+            : AppLocalization.text(
+                zh: "workin’ on it \(Self.versionDisplayString) · 启动快捷键不可用",
+                en: "workin’ on it \(Self.versionDisplayString) · Start shortcut unavailable"
+            )
     }
 
     @objc private func toggleCover() {
