@@ -1067,7 +1067,7 @@ final class HeliosCameraOverlayView: NSView {
                     tool: tool,
                     displayName: tool.defaultDisplayName,
                     totalTokens: 0,
-                    lastBurnAt: nil
+                    lastBurnAt: latestSnapshot.updatedAt
                 )
             }
 
