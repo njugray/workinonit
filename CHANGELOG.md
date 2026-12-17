@@ -5,6 +5,18 @@ All notable changes to **workin’ on it（在干着呢）** are documented in t
 
 ---
 
+## [0.5.0] - 2026-12-17
+
+### 正式发布亮点
+- **纯原生 Swift 6 + Metal 3D 太阳系屏保（Helios）**：彻底移除 WebKit 依赖，原生安装包约 **3.9 MB**；支持多显示器跨屏同步联播（含混合 4K + 2K 拓扑），搭配偏轴外行星去拉伸投影、14,000 颗针尖星空与预烘焙 16-bit HDR 银河立方体贴图。
+- **Token 远航（`1 token = 1 m`）与「活动」排行榜**：为每个本地 AI Agent 独立生成宇宙飞船并按含缓存总 Token 消耗量向太阳系外缘远航；`0 m` 在线待命 Agent 停泊于地球近地轨道（LEO）；底部自动隐藏 HUD 集成「活动」排行榜与「视角」面板，悬停任意智能体即可高亮查看其 3D 飞行轨迹，并支持流畅滚轮浏览与面板滚轮隔离。
+- **风格 A 航迹标注与动态避让**：采用「45° 折线 + 极细底托」天文图注风格，配合双侧分翼、同翼单调防交叉排序、`±48pt` 滞回防抖、双向 1D 间隔松弛与相对偏移临界阻尼平滑，多智能体聚簇时清晰可读且旋转视角零拖影。
+- **40+ 款本地 AI Agent 零配置被动检测与进程门控**：纯只读零侵入覆盖 Claude Code、Codex、Antigravity、Cursor、Gemini CLI、Copilot CLI、OpenCode、Qwen Code、Kimi Code、MiniMax Code、Cline、Oh My Pi、Goose、Kiro 等 40+ 工具；采用进程门控按需激活监听（退出 20 秒宽限后彻底释放句柄）与 PID 身份缓存，静置零句柄、低开销。
+- **多屏 60 FPS 并发渲染与显存优化**：每屏独立 `CAMetalLayer` + `CADisplayLink` + 后台串行渲染队列与独立 `MTLCommandQueue` 彻底解耦主线程，按显示器能力启用按需 EDR/SDR 交换链与 `.rg11b10Float` HDR 管线。
+- **原生体验、中英双语菜单与自动更新**：屏保运行期间保持 macOS 唤醒不中断后台 Computer Use；支持截屏防误退、Touch ID / 系统密码兜底解锁、低亮度透明自定义锁屏文案（可隐藏）、全新应用图标与动态矢量状态栏图标、随系统语言自适应的中英文双语菜单（含「调试 / Debug」子菜单），以及 Apple Developer ID 签名公证与 Sparkle 应用内自动更新（正式版已自动剔除测试阶段的性能诊断采集模块）。
+
+---
+
 ## [0.5.0-b30] - 2026-12-14
 
 ### 视觉体验与榜单修复（风格 A 引线标注 + 活动排行完整滚动 + 0 m 近地停泊）
